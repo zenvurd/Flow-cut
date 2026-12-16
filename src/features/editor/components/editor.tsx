@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef, useCallback, memo, lazy, Suspense } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { Captions, Film, SlidersHorizontal, Sparkles, Type, X } from 'lucide-react'
 import { createLogger, createOperationId } from '@/shared/logging/logger'
 import { i18n } from '@/i18n'
 import type { ImperativePanelHandle } from 'react-resizable-panels'
@@ -81,6 +82,50 @@ const LazyColorTimelineNavigator = lazy(() =>
   })),
 )
 const EDITOR_PROJECT_ROUTE_ID = '/editor/$projectId'
+
+type MobilePortraitTool = 'media' | 'text' | 'properties' | 'ai' | 'transcript'
+type MobileLandscapePanel = 'media' | 'properties' | 'ai'
+
+const PORTRAIT_DOCK_ITEMS: ReadonlyArray<{
+  id: MobilePortraitTool
+  label: string
+  icon: typeof Film
+}> = [
+  { id: 'media', label: 'Media', icon: Film },
+  { id: 'text', label: 'Text', icon: Type },
+  { id: 'properties', label: 'Properties', icon: SlidersHorizontal },
+  { id: 'ai', label: 'AI / Voice', icon: Sparkles },
+  { id: 'transcript', label: 'Captions', icon: Captions },
+]
+
+function useViewportSize() {
+  const [size, setSize] = useState(() => {
+    if (typeof window === 'undefined') {
+      return { width: 1280, height: 800 }
+    }
+    return { width: window.innerWidth, height: window.innerHeight }
+  })
+
+  useEffect(() => {
+    const update = () => {
+      setSize((prev) => {
+        const width = window.innerWidth
+        const height = window.innerHeight
+        if (prev.width === width && prev.height === height) return prev
+        return { width, height }
+      })
+    }
+
+    window.addEventListener('resize', update)
+    window.addEventListener('orientationchange', update)
+    return () => {
+      window.removeEventListener('resize', update)
+      window.removeEventListener('orientationchange', update)
+    }
+  }, [])
+
+  return size
+}
 
 function workspaceTimelineSizeStorageKey(workspace: EditorWorkspaceId): string {
   return `editor:workspaceTimelineSize:${workspace}`
@@ -405,13 +450,121 @@ export const LoadedEditor = memo(function LoadedEditor({
   const propertiesFullColumn = useEditorStore((s) => s.propertiesFullColumn)
   const mediaFullColumn = useEditorStore((s) => s.mediaFullColumn)
   const workspace = useEditorStore((s) => s.workspace)
+  const leftSidebarOpen = useEditorStore((s) => s.leftSidebarOpen)
+  const rightSidebarOpen = useEditorStore((s) => s.rightSidebarOpen)
   const isMaskEditingActive = useMaskEditorStore((s) => s.isEditing)
   const hasRefreshedMigrationStateRef = useRef(false)
   const timelinePanelRef = useRef<ImperativePanelHandle>(null)
   const previousWorkspaceRef = useRef(workspace)
 
+  // Responsive mobile layout state (< 1024px)
+  const viewport = useViewportSize()
+  const isMobileViewport = viewport.width < 1024
+  const isPortraitViewport = viewport.height >= viewport.width
+  const [mobilePortraitTool, setMobilePortraitTool] = useState<MobilePortraitTool | null>(null)
+  const [mobileLandscapePanel, setMobileLandscapePanel] = useState<MobileLandscapePanel | null>(
+    'media',
+  )
+  const prevLeftSidebarOpenRef = useRef(leftSidebarOpen)
+  const prevRightSidebarOpenRef = useRef(rightSidebarOpen)
+
   // Guard against concurrent saves (e.g., spamming Ctrl+S)
   const isSavingRef = useRef(false)
+
+  const openMediaToolOnMobile = useCallback((tab: 'media' | 'text' | 'ai' | 'transcript') => {
+    const editorState = useEditorStore.getState()
+    editorState.setActiveTab(tab)
+    if (!editorState.leftSidebarOpen) {
+      editorState.toggleLeftSidebar()
+    }
+  }, [])
+
+  const openPropertiesOnMobile = useCallback(() => {
+    const editorState = useEditorStore.getState()
+    if (!editorState.rightSidebarOpen) {
+      editorState.toggleRightSidebar()
+    }
+  }, [])
+
+  const handleSelectPortraitTool = useCallback(
+    (tool: MobilePortraitTool) => {
+      if (mobilePortraitTool === tool) {
+        setMobilePortraitTool(null)
+        return
+      }
+      if (tool === 'properties') {
+        openPropertiesOnMobile()
+      } else {
+        openMediaToolOnMobile(tool)
+      }
+      setMobilePortraitTool(tool)
+    },
+    [mobilePortraitTool, openMediaToolOnMobile, openPropertiesOnMobile],
+  )
+
+  const handleSelectLandscapePanel = useCallback(
+    (panel: MobileLandscapePanel) => {
+      if (panel === 'properties') {
+        openPropertiesOnMobile()
+      } else {
+        openMediaToolOnMobile(panel)
+      }
+      setMobileLandscapePanel(panel)
+    },
+    [openMediaToolOnMobile, openPropertiesOnMobile],
+  )
+
+  // Ensure mounted mobile landscape panel has its underlying sidebar store open
+  useEffect(() => {
+    if (!isMobileViewport || isPortraitViewport) return
+    if (mobileLandscapePanel === 'properties') {
+      openPropertiesOnMobile()
+    } else if (mobileLandscapePanel === 'media' || mobileLandscapePanel === 'ai') {
+      openMediaToolOnMobile(mobileLandscapePanel)
+    }
+  }, [
+    isMobileViewport,
+    isPortraitViewport,
+    mobileLandscapePanel,
+    openMediaToolOnMobile,
+    openPropertiesOnMobile,
+  ])
+
+  // If user collapses sidebar via internal chevron while open on mobile, mirror to mobile state
+  useEffect(() => {
+    const wasLeftOpen = prevLeftSidebarOpenRef.current
+    const wasRightOpen = prevRightSidebarOpenRef.current
+    prevLeftSidebarOpenRef.current = leftSidebarOpen
+    prevRightSidebarOpenRef.current = rightSidebarOpen
+
+    if (!isMobileViewport) return
+
+    if (wasLeftOpen && !leftSidebarOpen) {
+      if (isPortraitViewport && mobilePortraitTool && mobilePortraitTool !== 'properties') {
+        setMobilePortraitTool(null)
+      } else if (
+        !isPortraitViewport &&
+        (mobileLandscapePanel === 'media' || mobileLandscapePanel === 'ai')
+      ) {
+        setMobileLandscapePanel(null)
+      }
+    }
+
+    if (wasRightOpen && !rightSidebarOpen) {
+      if (isPortraitViewport && mobilePortraitTool === 'properties') {
+        setMobilePortraitTool(null)
+      } else if (!isPortraitViewport && mobileLandscapePanel === 'properties') {
+        setMobileLandscapePanel(null)
+      }
+    }
+  }, [
+    isMobileViewport,
+    isPortraitViewport,
+    leftSidebarOpen,
+    rightSidebarOpen,
+    mobilePortraitTool,
+    mobileLandscapePanel,
+  ])
 
   useEffect(() => {
     hasRefreshedMigrationStateRef.current = false
@@ -669,9 +822,27 @@ export const LoadedEditor = memo(function LoadedEditor({
   // swaps the preview/timeline surfaces while retaining the shared sidebars.
   const hidesDefaultSidebars = isColorWorkspace
 
+  const renderMobileTimeline = () => (
+    <InteractionLockRegion locked={isMaskEditingActive} className="h-full">
+      <ErrorBoundary level="feature">
+        {isColorWorkspace ? (
+          <Suspense fallback={null}>
+            <LazyColorGradingDock />
+          </Suspense>
+        ) : isMotionWorkspace ? (
+          <MotionTimelineDock project={project} />
+        ) : (
+          <Suspense fallback={null}>
+            <LazyTimeline duration={timelineDuration} />
+          </Suspense>
+        )}
+      </ErrorBoundary>
+    </InteractionLockRegion>
+  )
+
   return (
     <div
-      className="h-screen bg-background flex flex-col overflow-hidden"
+      className="h-screen h-[100dvh] bg-background flex flex-col overflow-hidden"
       style={editorLayoutCssVars as import('react').CSSProperties}
       role="application"
       aria-label={t('editor.editor.appLabel')}
@@ -692,62 +863,100 @@ export const LoadedEditor = memo(function LoadedEditor({
         />
       </InteractionLockRegion>
 
-      {/* Main Layout: Full-height sidebar + vertical split */}
-      <div className="flex-1 flex overflow-hidden">
-        {/* Left Sidebar - Media Library (full column mode) */}
-        {mediaFullColumn && !hidesDefaultSidebars && (
-          <InteractionLockRegion locked={isMaskEditingActive}>
-            <ErrorBoundary level="feature">
-              <MediaSidebar />
-            </ErrorBoundary>
-          </InteractionLockRegion>
-        )}
-
-        {/* Right side: Preview/Properties + Timeline */}
-        {isColorWorkspace ? (
-          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Main Layout */}
+      {isMobileViewport ? (
+        isPortraitViewport ? (
+          /* Mobile Portrait (9:16 Vertical Phone Screen) */
+          <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative">
+            {/* Video Preview Canvas (~42% height at full width) */}
+            <div className="h-[42%] min-h-[170px] w-full shrink-0 flex flex-col overflow-hidden border-b border-border">
               <ErrorBoundary level="feature">
-                <PreviewArea project={project} />
+                {isMotionWorkspace ? (
+                  <MotionPreviewArea project={project} />
+                ) : (
+                  <PreviewArea project={project} />
+                )}
               </ErrorBoundary>
             </div>
-            <Suspense fallback={null}>
-              <LazyColorTimelineNavigator />
-            </Suspense>
-            <InteractionLockRegion
-              locked={isMaskEditingActive}
-              className="h-[37%] min-h-[288px] max-h-[39vh] shrink-0"
-            >
-              <ErrorBoundary level="feature">
-                <Suspense fallback={null}>
-                  <LazyColorGradingDock />
-                </Suspense>
-              </ErrorBoundary>
+
+            {/* Timeline (~38%+ height, fills space between preview and bottom dock) */}
+            <div className="flex-1 min-h-0 w-full flex flex-col overflow-hidden">
+              {renderMobileTimeline()}
+            </div>
+
+            {/* Fixed CapCut-style Bottom Tool Dock */}
+            <InteractionLockRegion locked={isMaskEditingActive} className="shrink-0">
+              <nav
+                aria-label="Editor tools"
+                className="panel-header border-t border-border px-2 pt-1.5 pb-[max(env(safe-area-inset-bottom),12px)] grid grid-cols-5 gap-1"
+              >
+                {PORTRAIT_DOCK_ITEMS.map((item) => {
+                  const Icon = item.icon
+                  const isActive = mobilePortraitTool === item.id
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleSelectPortraitTool(item.id)}
+                      className={`flex flex-col items-center justify-center gap-1 rounded-lg py-1.5 px-1 text-[11px] font-medium transition-colors ${
+                        isActive
+                          ? 'bg-primary/15 text-primary'
+                          : 'text-muted-foreground hover:text-foreground hover:bg-secondary/50'
+                      }`}
+                    >
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span className="truncate max-w-full leading-none">{item.label}</span>
+                    </button>
+                  )
+                })}
+              </nav>
             </InteractionLockRegion>
+
+            {/* Slide-up Bottom Drawer (52vh height) leaving video preview visible at top */}
+            {mobilePortraitTool !== null && (
+              <div
+                role="dialog"
+                aria-label={PORTRAIT_DOCK_ITEMS.find((i) => i.id === mobilePortraitTool)?.label}
+                className="absolute inset-x-0 bottom-0 z-30 h-[52vh] flex flex-col border-t border-border bg-background shadow-2xl rounded-t-2xl overflow-hidden animate-in slide-in-from-bottom duration-200 pb-[max(env(safe-area-inset-bottom),12px)]"
+              >
+                <div className="panel-header flex items-center justify-between px-3 py-2 border-b border-border shrink-0">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-foreground">
+                    {PORTRAIT_DOCK_ITEMS.find((i) => i.id === mobilePortraitTool)?.label}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMobilePortraitTool(null)}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-secondary/60 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-secondary"
+                    aria-label="Close panel"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>Close</span>
+                  </button>
+                </div>
+                <div className="flex-1 min-h-0 overflow-hidden">
+                  {mobilePortraitTool === 'properties' ? (
+                    <ErrorBoundary level="feature">
+                      <div className="h-full w-full overflow-hidden [&>div:first-child]:!w-full [&>div:first-child>div:first-child]:!w-full [&>div:first-child>div.cursor-col-resize]:hidden">
+                        <PropertiesSidebar />
+                      </div>
+                    </ErrorBoundary>
+                  ) : (
+                    <ErrorBoundary level="feature">
+                      <div className="h-full w-full overflow-hidden [&>div]:w-full [&>div]:min-w-0 [&>div>div:last-child]:flex-1 [&>div>div:last-child]:min-w-0 [&>div>div:last-child]:!w-auto [&>div>div:last-child>div:first-child]:!w-full [&>div>div:last-child>[data-resize-handle]]:hidden">
+                        <MediaSidebar />
+                      </div>
+                    </ErrorBoundary>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
-          <ResizablePanelGroup
-            direction="vertical"
-            className="flex-1 min-w-0"
-            autoSaveId="editor:timeline-layout"
-          >
-            {/* Top - Preview + Properties (inline mode) */}
-            <ResizablePanel
-              defaultSize={100 - editorLayout.timelineDefaultSize}
-              minSize={100 - editorLayout.timelineMaxSize}
-              maxSize={100 - editorLayout.timelineMinSize}
-            >
-              <div className="h-full flex overflow-hidden relative">
-                {/* Left Sidebar - Media Library (inline with preview) */}
-                {!mediaFullColumn && (
-                  <InteractionLockRegion locked={isMaskEditingActive}>
-                    <ErrorBoundary level="feature">
-                      <MediaSidebar />
-                    </ErrorBoundary>
-                  </InteractionLockRegion>
-                )}
-
-                {/* Center - Preview */}
+          /* Mobile Landscape (16:9 Horizontal Phone Screen) */
+          <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative">
+            {/* Top Row (~54% height): Preview on left, ONE active panel on right */}
+            <div className="h-[54%] min-h-[150px] flex overflow-hidden">
+              <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
                 <ErrorBoundary level="feature">
                   {isMotionWorkspace ? (
                     <MotionPreviewArea project={project} />
@@ -755,59 +964,210 @@ export const LoadedEditor = memo(function LoadedEditor({
                     <PreviewArea project={project} />
                   )}
                 </ErrorBoundary>
-
-                {/* Right Sidebar - Properties (inline with preview) */}
-                {!propertiesFullColumn && (
-                  <InteractionLockRegion locked={isMaskEditingActive}>
-                    <ErrorBoundary level="feature">
-                      <PropertiesSidebar />
-                    </ErrorBoundary>
-                  </InteractionLockRegion>
-                )}
               </div>
-            </ResizablePanel>
 
-            <ResizableHandle
-              withHandle
-              className={isMaskEditingActive ? 'pointer-events-none opacity-60' : undefined}
-            />
-
-            {/* Bottom - Timeline */}
-            <ResizablePanel
-              ref={timelinePanelRef}
-              defaultSize={editorLayout.timelineDefaultSize}
-              minSize={editorLayout.timelineMinSize}
-              maxSize={editorLayout.timelineMaxSize}
-            >
-              <InteractionLockRegion locked={isMaskEditingActive} className="h-full">
-                <ErrorBoundary level="feature">
-                  <div className="h-full flex overflow-hidden">
-                    <div className="min-w-0 flex-1">
-                      {isMotionWorkspace ? (
-                        <MotionTimelineDock project={project} />
-                      ) : (
-                        <Suspense fallback={null}>
-                          <LazyTimeline duration={timelineDuration} />
-                        </Suspense>
-                      )}
+              {mobileLandscapePanel !== null ? (
+                <div className="w-[44%] max-w-[380px] min-w-[230px] shrink-0 h-full border-l border-border panel-bg flex flex-col overflow-hidden">
+                  <div className="panel-header flex items-center justify-between gap-1 px-2 py-1 border-b border-border shrink-0">
+                    <div className="flex items-center gap-1 min-w-0">
+                      {(
+                        [
+                          { id: 'media', label: 'Media' },
+                          { id: 'properties', label: 'Properties' },
+                          { id: 'ai', label: 'AI' },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => handleSelectLandscapePanel(tab.id)}
+                          className={`px-2 py-1 rounded text-[11px] font-medium transition-colors ${
+                            mobileLandscapePanel === tab.id
+                              ? 'bg-primary text-primary-foreground'
+                              : 'text-muted-foreground hover:text-foreground hover:bg-secondary/60'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
                     </div>
-                    <AudioMeterPanel />
+                    <button
+                      type="button"
+                      onClick={() => setMobileLandscapePanel(null)}
+                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-secondary/60"
+                      aria-label="Collapse panel"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
                   </div>
+
+                  <div className="flex-1 min-h-0 overflow-hidden">
+                    {mobileLandscapePanel === 'properties' ? (
+                      <ErrorBoundary level="feature">
+                        <div className="h-full w-full overflow-hidden [&>div:first-child]:!w-full [&>div:first-child>div:first-child]:!w-full [&>div:first-child>div.cursor-col-resize]:hidden">
+                          <PropertiesSidebar />
+                        </div>
+                      </ErrorBoundary>
+                    ) : (
+                      <ErrorBoundary level="feature">
+                        <div className="h-full w-full overflow-hidden [&>div]:w-full [&>div]:min-w-0 [&>div>div:last-child]:flex-1 [&>div>div:last-child]:min-w-0 [&>div>div:last-child]:!w-auto [&>div>div:last-child>div:first-child]:!w-full [&>div>div:last-child>[data-resize-handle]]:hidden">
+                          <MediaSidebar />
+                        </div>
+                      </ErrorBoundary>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="panel-header border-l border-border flex flex-col items-center justify-start gap-1.5 p-1 shrink-0">
+                  {(
+                    [
+                      { id: 'media', label: 'Media', icon: Film },
+                      { id: 'properties', label: 'Props', icon: SlidersHorizontal },
+                      { id: 'ai', label: 'AI', icon: Sparkles },
+                    ] as const
+                  ).map((tab) => {
+                    const Icon = tab.icon
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => handleSelectLandscapePanel(tab.id)}
+                        className="flex flex-col items-center justify-center gap-0.5 rounded-md px-1.5 py-1.5 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-secondary/60"
+                        aria-label={`Open ${tab.label}`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        <span>{tab.label}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Bottom Row (~46% height): Full-width Timeline (AudioMeterPanel hidden on mobile) */}
+            <div className="flex-1 min-h-0 w-full flex flex-col overflow-hidden border-t border-border pb-[max(env(safe-area-inset-bottom),12px)]">
+              {renderMobileTimeline()}
+            </div>
+          </div>
+        )
+      ) : (
+        /* Desktop 3-column Layout (>= 1024px) */
+        <div className="flex-1 flex overflow-hidden">
+          {/* Left Sidebar - Media Library (full column mode) */}
+          {mediaFullColumn && !hidesDefaultSidebars && (
+            <InteractionLockRegion locked={isMaskEditingActive}>
+              <ErrorBoundary level="feature">
+                <MediaSidebar />
+              </ErrorBoundary>
+            </InteractionLockRegion>
+          )}
+
+          {/* Right side: Preview/Properties + Timeline */}
+          {isColorWorkspace ? (
+            <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                <ErrorBoundary level="feature">
+                  <PreviewArea project={project} />
+                </ErrorBoundary>
+              </div>
+              <Suspense fallback={null}>
+                <LazyColorTimelineNavigator />
+              </Suspense>
+              <InteractionLockRegion
+                locked={isMaskEditingActive}
+                className="h-[37%] min-h-[288px] max-h-[39vh] shrink-0"
+              >
+                <ErrorBoundary level="feature">
+                  <Suspense fallback={null}>
+                    <LazyColorGradingDock />
+                  </Suspense>
                 </ErrorBoundary>
               </InteractionLockRegion>
-            </ResizablePanel>
-          </ResizablePanelGroup>
-        )}
+            </div>
+          ) : (
+            <ResizablePanelGroup
+              direction="vertical"
+              className="flex-1 min-w-0"
+              autoSaveId="editor:timeline-layout"
+            >
+              {/* Top - Preview + Properties (inline mode) */}
+              <ResizablePanel
+                defaultSize={100 - editorLayout.timelineDefaultSize}
+                minSize={100 - editorLayout.timelineMaxSize}
+                maxSize={100 - editorLayout.timelineMinSize}
+              >
+                <div className="h-full flex overflow-hidden relative">
+                  {/* Left Sidebar - Media Library (inline with preview) */}
+                  {!mediaFullColumn && (
+                    <InteractionLockRegion locked={isMaskEditingActive}>
+                      <ErrorBoundary level="feature">
+                        <MediaSidebar />
+                      </ErrorBoundary>
+                    </InteractionLockRegion>
+                  )}
 
-        {/* Right Sidebar - Properties (full column mode) */}
-        {propertiesFullColumn && !hidesDefaultSidebars && (
-          <InteractionLockRegion locked={isMaskEditingActive}>
-            <ErrorBoundary level="feature">
-              <PropertiesSidebar />
-            </ErrorBoundary>
-          </InteractionLockRegion>
-        )}
-      </div>
+                  {/* Center - Preview */}
+                  <ErrorBoundary level="feature">
+                    {isMotionWorkspace ? (
+                      <MotionPreviewArea project={project} />
+                    ) : (
+                      <PreviewArea project={project} />
+                    )}
+                  </ErrorBoundary>
+
+                  {/* Right Sidebar - Properties (inline with preview) */}
+                  {!propertiesFullColumn && (
+                    <InteractionLockRegion locked={isMaskEditingActive}>
+                      <ErrorBoundary level="feature">
+                        <PropertiesSidebar />
+                      </ErrorBoundary>
+                    </InteractionLockRegion>
+                  )}
+                </div>
+              </ResizablePanel>
+
+              <ResizableHandle
+                withHandle
+                className={isMaskEditingActive ? 'pointer-events-none opacity-60' : undefined}
+              />
+
+              {/* Bottom - Timeline */}
+              <ResizablePanel
+                ref={timelinePanelRef}
+                defaultSize={editorLayout.timelineDefaultSize}
+                minSize={editorLayout.timelineMinSize}
+                maxSize={editorLayout.timelineMaxSize}
+              >
+                <InteractionLockRegion locked={isMaskEditingActive} className="h-full">
+                  <ErrorBoundary level="feature">
+                    <div className="h-full flex overflow-hidden">
+                      <div className="min-w-0 flex-1">
+                        {isMotionWorkspace ? (
+                          <MotionTimelineDock project={project} />
+                        ) : (
+                          <Suspense fallback={null}>
+                            <LazyTimeline duration={timelineDuration} />
+                          </Suspense>
+                        )}
+                      </div>
+                      <AudioMeterPanel />
+                    </div>
+                  </ErrorBoundary>
+                </InteractionLockRegion>
+              </ResizablePanel>
+            </ResizablePanelGroup>
+          )}
+
+          {/* Right Sidebar - Properties (full column mode) */}
+          {propertiesFullColumn && !hidesDefaultSidebars && (
+            <InteractionLockRegion locked={isMaskEditingActive}>
+              <ErrorBoundary level="feature">
+                <PropertiesSidebar />
+              </ErrorBoundary>
+            </InteractionLockRegion>
+          )}
+        </div>
+      )}
 
       <Suspense fallback={null}>
         {/* Export Dialog */}
