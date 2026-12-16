@@ -149,7 +149,7 @@ const ProgramPreviewSurface = memo(function ProgramPreviewSurface({
 
   return (
     <ErrorBoundary level="component">
-      <div className="relative w-full h-full">
+      <div className="relative w-full h-full flex items-center justify-center [&_canvas]:max-w-full [&_canvas]:max-h-full [&_canvas]:object-contain max-lg:[&_canvas]:w-full max-lg:[&_canvas]:h-full">
         <VideoPreview
           project={project}
           containerSize={containerSize}
@@ -265,8 +265,11 @@ export const PreviewArea = memo(function PreviewArea({
 
     const updateSize = () => {
       const rect = element.getBoundingClientRect()
-      const nextWidth = Math.max(0, Math.floor(rect.width - editorLayout.previewPadding))
-      const nextHeight = Math.max(0, Math.floor(rect.height - editorLayout.previewPadding))
+      const effectivePadding =
+        rect.width < 1024 ? Math.min(editorLayout.previewPadding, 8) : editorLayout.previewPadding
+      const nextWidth = rect.width > 0 ? Math.max(1, Math.floor(rect.width - effectivePadding)) : 0
+      const nextHeight =
+        rect.height > 0 ? Math.max(1, Math.floor(rect.height - effectivePadding)) : 0
 
       // Bail out when dimensions are unchanged to avoid redundant re-renders.
       setContainerSize((prev) => {
@@ -516,7 +519,7 @@ export const PreviewArea = memo(function PreviewArea({
   return (
     <div
       ref={splitContainerRef}
-      className="flex-1 flex min-h-0 min-w-0 relative"
+      className="flex-1 flex min-h-0 min-w-0 h-full relative"
       role="region"
       aria-label="Preview area"
     >
@@ -551,7 +554,7 @@ export const PreviewArea = memo(function PreviewArea({
       )}
 
       <div
-        className={`flex flex-col min-w-0 min-h-0 ${hasSidePanels ? '' : 'flex-1'}`}
+        className={`flex flex-col min-w-0 min-h-0 h-full ${hasSidePanels ? '' : 'flex-1'}`}
         style={hasSidePanels ? { width: `${programPanelPercent}%` } : undefined}
         role="region"
         aria-label="Program monitor"
@@ -568,7 +571,7 @@ export const PreviewArea = memo(function PreviewArea({
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
           <div
             ref={previewContainerRef}
-            className="flex-1 min-h-0 relative overflow-hidden"
+            className="flex-1 min-h-[100px] w-full relative overflow-hidden flex items-center justify-center"
             aria-label="Preview canvas region"
           >
             <ProgramPreviewSurface
@@ -688,7 +691,7 @@ export const PreviewArea = memo(function PreviewArea({
             <InteractionLockRegion locked={false} overlayClassName="rounded-none">
               <div className="flex flex-col flex-shrink-0">
                 {previewChrome === 'edit' && (
-                  <div className="border-t border-border panel-header flex h-7 items-center justify-center overflow-hidden px-3">
+                  <div className="hidden lg:flex border-t border-border panel-header h-7 items-center justify-center overflow-hidden px-3">
                     <div className="flex items-center gap-0">
                       <AlignmentToolbar projectSize={{ width, height }} />
                     </div>
@@ -697,21 +700,19 @@ export const PreviewArea = memo(function PreviewArea({
 
                 {/* Playback controls row */}
                 <div
-                  className="@container border-t border-border panel-header relative flex items-center px-3 overflow-hidden"
-                  style={{ height: EDITOR_LAYOUT_CSS_VALUES.previewControlsHeight }}
+                  className="@container border-t border-border panel-header flex items-center justify-between gap-2 px-2.5 sm:px-3 overflow-hidden"
+                  style={{ minHeight: EDITOR_LAYOUT_CSS_VALUES.previewControlsHeight }}
                 >
-                  <div className="flex flex-shrink-0 items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-1.5 min-w-0 lg:flex-1 lg:justify-start">
                     <TimecodeDisplay fps={fps} totalFrames={totalFrames} />
                     <ProgramShuttleIndicator />
                   </div>
 
-                  <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                    <div className="flex items-center gap-2.5 pointer-events-auto">
-                      <PlaybackControls totalFrames={totalFrames} fps={fps} />
-                    </div>
+                  <div className="flex shrink-0 items-center justify-center gap-1.5 sm:gap-2.5">
+                    <PlaybackControls totalFrames={totalFrames} fps={fps} />
                   </div>
 
-                  <div className="ml-auto flex-shrink-0">
+                  <div className="flex shrink-0 items-center justify-end lg:flex-1">
                     <PreviewZoomControls />
                   </div>
                 </div>
