@@ -156,6 +156,9 @@ export const Timeline = memo(function Timeline({ duration }: TimelineProps) {
     handleZoomToFit: () => void
   } | null>(null)
   const [trackRowsViewportHeight, setTrackRowsViewportHeight] = useState(0)
+  const [isDesktopSidebar, setIsDesktopSidebar] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : true,
+  )
   // A/V divider position is a viewport layout preference, persisted globally in
   // localStorage (null = centered default). Seed the live value once from the
   // saved preference; the drag handler commits the final value back on mouseup.
@@ -165,6 +168,15 @@ export const Timeline = memo(function Timeline({ duration }: TimelineProps) {
 
   const trackSizePreset = useEditorStore((s) => s.trackSizePreset)
   const setTimelineTracks = setTracks
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const mediaQuery = window.matchMedia('(min-width: 1024px)')
+    const handleChange = (event: MediaQueryListEvent) => setIsDesktopSidebar(event.matches)
+    setIsDesktopSidebar(mediaQuery.matches)
+    mediaQuery.addEventListener('change', handleChange)
+    return () => mediaQuery.removeEventListener('change', handleChange)
+  }, [])
 
   useEffect(() => {
     const clearExternalDropPreviews = () => {
@@ -930,51 +942,57 @@ export const Timeline = memo(function Timeline({ duration }: TimelineProps) {
       >
         {/* Track Headers Sidebar */}
         <div
-          className="border-r border-border panel-bg flex-shrink-0 flex flex-col overflow-x-hidden"
-          style={{ width: EDITOR_LAYOUT_CSS_VALUES.timelineSidebarWidth }}
+          className="border-r border-border panel-bg flex-shrink-0 flex flex-col overflow-x-hidden w-[56px] min-w-[56px] max-w-[56px] lg:w-[var(--timeline-sidebar-width)] lg:min-w-[var(--timeline-sidebar-width)] lg:max-w-[var(--timeline-sidebar-width)]"
+          style={
+            {
+              '--timeline-sidebar-width': EDITOR_LAYOUT_CSS_VALUES.timelineSidebarWidth,
+            } as React.CSSProperties
+          }
         >
           {/* Tracks label with controls */}
           <div
-            className="flex items-center justify-between px-3 border-b border-border bg-secondary/20 flex-shrink-0"
+            className="flex items-center justify-center lg:justify-between px-1 lg:px-3 border-b border-border bg-secondary/20 flex-shrink-0"
             style={{ height: EDITOR_LAYOUT_CSS_VALUES.timelineTracksHeaderHeight }}
           >
             {/* Track size flyout */}
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-6 w-6"
-                  title={t('timeline.trackSize.label')}
-                >
-                  <ActiveTrackSizeIcon className="w-3 h-3" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="min-w-[10rem]">
-                {TRACK_SIZE_OPTIONS.map((option) => {
-                  const OptionIcon = option.icon
-                  const isActive = trackSizePreset === option.id
-                  return (
-                    <DropdownMenuItem
-                      key={option.id}
-                      onSelect={() => handleSelectTrackSize(option)}
-                    >
-                      <OptionIcon className="w-4 h-4" />
-                      <span className="flex-1">{t(option.labelKey)}</span>
-                      {isActive ? <Check className="w-4 h-4" /> : null}
-                    </DropdownMenuItem>
-                  )
-                })}
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <div className="flex items-center gap-1">
-              {/* Add track flyout */}
+            <div className="hidden lg:block">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
                     variant="ghost"
                     size="icon"
                     className="h-6 w-6"
+                    title={t('timeline.trackSize.label')}
+                  >
+                    <ActiveTrackSizeIcon className="w-3 h-3" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="min-w-[10rem]">
+                  {TRACK_SIZE_OPTIONS.map((option) => {
+                    const OptionIcon = option.icon
+                    const isActive = trackSizePreset === option.id
+                    return (
+                      <DropdownMenuItem
+                        key={option.id}
+                        onSelect={() => handleSelectTrackSize(option)}
+                      >
+                        <OptionIcon className="w-4 h-4" />
+                        <span className="flex-1">{t(option.labelKey)}</span>
+                        {isActive ? <Check className="w-4 h-4" /> : null}
+                      </DropdownMenuItem>
+                    )
+                  })}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+            <div className="flex items-center gap-0.5 lg:gap-1">
+              {/* Add track flyout */}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-5 w-5 lg:h-6 lg:w-6"
                     title={t('timeline.addTrack.label')}
                   >
                     <Plus className="w-3 h-3" />
@@ -995,7 +1013,7 @@ export const Timeline = memo(function Timeline({ duration }: TimelineProps) {
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-6 w-6"
+                className="h-5 w-5 lg:h-6 lg:w-6"
                 onClick={handleRemoveTracks}
                 disabled={tracks.length === 0 || (!activeTrackId && selectedTrackIds.length === 0)}
                 title={
@@ -1062,24 +1080,30 @@ export const Timeline = memo(function Timeline({ duration }: TimelineProps) {
         </div>
 
         {/* Timeline Canvas */}
-        <TimelineContent
-          duration={duration}
-          tracks={visibleTracks}
-          scrollRef={timelineContentRef}
-          allTracksScrollRef={allTrackContentScrollRef}
-          videoTracksScrollRef={videoTrackContentScrollRef}
-          audioTracksScrollRef={audioTrackContentScrollRef}
-          videoPaneHeight={videoPaneHeight}
-          audioPaneHeight={audioPaneHeight}
-          onSectionDividerMouseDown={hasTrackSections ? handleSectionDividerMouseDown : undefined}
-          onZoomHandlersReady={setZoomHandlers}
-        />
+        <div className="min-w-0 flex-1 flex overflow-x-auto overflow-y-hidden">
+          <TimelineContent
+            duration={duration}
+            tracks={visibleTracks}
+            scrollRef={timelineContentRef}
+            allTracksScrollRef={allTrackContentScrollRef}
+            videoTracksScrollRef={videoTrackContentScrollRef}
+            audioTracksScrollRef={audioTrackContentScrollRef}
+            videoPaneHeight={videoPaneHeight}
+            audioPaneHeight={audioPaneHeight}
+            onSectionDividerMouseDown={hasTrackSections ? handleSectionDividerMouseDown : undefined}
+            onZoomHandlersReady={setZoomHandlers}
+          />
+        </div>
       </div>
 
       <div className="flex flex-shrink-0 overflow-hidden">
         <div
-          className="border-r border-border panel-bg flex-shrink-0"
-          style={{ width: EDITOR_LAYOUT_CSS_VALUES.timelineSidebarWidth }}
+          className="border-r border-border panel-bg flex-shrink-0 w-[56px] min-w-[56px] max-w-[56px] lg:w-[var(--timeline-sidebar-width)] lg:min-w-[var(--timeline-sidebar-width)] lg:max-w-[var(--timeline-sidebar-width)]"
+          style={
+            {
+              '--timeline-sidebar-width': EDITOR_LAYOUT_CSS_VALUES.timelineSidebarWidth,
+            } as React.CSSProperties
+          }
         />
         <div className="flex-1 min-w-0">
           <TimelineNavigator actualDuration={duration} scrollContainerRef={timelineContentRef} />
@@ -1089,7 +1113,7 @@ export const Timeline = memo(function Timeline({ duration }: TimelineProps) {
         isOpen={keyframePanelOpen}
         placement="bottom"
         surface="edit"
-        propertyColumnWidth={editorLayout.timelineSidebarWidth - 1}
+        propertyColumnWidth={isDesktopSidebar ? editorLayout.timelineSidebarWidth - 1 : 55}
         timelineScrollContainerRef={timelineContentRef}
         onClose={() => setKeyframePanelOpen(false)}
       />
