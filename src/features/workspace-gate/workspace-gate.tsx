@@ -5,9 +5,12 @@
  * (`/projects*` or `/editor*`), blocks it until the user has picked a
  * workspace folder and granted read/write permission:
  *
- *   1. Check handles-db for a saved workspace handle
- *   2. If missing → show splash prompting user to pick a folder
- *   3. If present → queryPermission; if granted, set the active root and
+ *   1. If `window.showDirectoryPicker` is unavailable (e.g. Android WebView /
+ *      Capacitor / non-Chromium browsers), automatically resolve OPFS or the
+ *      IndexedDB-backed virtual workspace root.
+ *   2. Check handles-db for a saved workspace handle
+ *   3. If missing → show splash prompting user to pick a folder
+ *   4. If present → queryPermission; if granted, set the active root and
  *      render the children. If revoked, show a Reconnect splash.
  *
  * The landing page (`/`) is not a storage-dependent route — it renders
@@ -29,7 +32,11 @@ import {
   requestHandlePermission,
   saveWorkspaceHandleRecord,
 } from '@/infrastructure/storage/handles-db'
-import { onPermissionLost, setWorkspaceRoot } from '@/infrastructure/storage/workspace-fs/root'
+import {
+  onPermissionLost,
+  resolveFallbackWorkspaceRoot,
+  setWorkspaceRoot,
+} from '@/infrastructure/storage/workspace-fs/root'
 import { createLogger } from '@/shared/logging/logger'
 import { WorkspaceGateSplash } from './workspace-gate-splash'
 import { usePathname } from './use-pathname'
@@ -41,6 +48,10 @@ import { usePathname } from './use-pathname'
  */
 function isStorageProtectedPath(pathname: string): boolean {
   return pathname.startsWith('/projects') || pathname.startsWith('/editor')
+}
+
+function hasNativeDirectoryPicker(): boolean {
+  return typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function'
 }
 
 const logger = createLogger('WorkspaceGate')
@@ -55,6 +66,7 @@ type GateStatus =
 export function WorkspaceGate({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<GateStatus>({ kind: 'initializing' })
   const [error, setError] = useState<string | null>(null)
+  const [isBusy, setIsBusy] = useState(false)
   const { t } = useTranslation()
   const pathname = usePathname()
   const needsWorkspace = isStorageProtectedPath(pathname)
@@ -86,22 +98,8 @@ export function WorkspaceGate({ children }: { children: React.ReactNode }) {
     if (!needsWorkspace) return
     let cancelled = false
     ;(async () => {
-      if (!isFileSystemAccessSupported()) {
-        if (typeof navigator.storage?.getDirectory !== 'function') {
-          if (!cancelled) setStatus({ kind: 'unavailable' })
-          return
-        }
-        const root = await navigator.storage.getDirectory()
-        if (typeof navigator.storage.persist === 'function') {
-          try {
-            const persisted = await navigator.storage.persist()
-            if (!persisted) {
-              logger.warn('Persistent browser storage was not granted for the OPFS workspace')
-            }
-          } catch (error) {
-            logger.warn('Failed to request persistent storage for the OPFS workspace', error)
-          }
-        }
+      if (!hasNativeDirectoryPicker() || !isFileSystemAccessSupported()) {
+        const root = await resolveFallbackWorkspaceRoot()
         if (!cancelled) await activate(root)
         return
       }
@@ -124,8 +122,18 @@ export function WorkspaceGate({ children }: { children: React.ReactNode }) {
       }
     })().catch((error) => {
       logger.error('Gate initialization failed', error)
-      if (!cancelled) {
-        setStatus({ kind: isFileSystemAccessSupported() ? 'pick' : 'unavailable' })
+      if (cancelled) return
+      if (!hasNativeDirectoryPicker() || !isFileSystemAccessSupported()) {
+        void resolveFallbackWorkspaceRoot()
+          .then((root) => {
+            if (!cancelled) return activate(root)
+          })
+          .catch((fallbackError) => {
+            logger.error('Fallback workspace initialization failed', fallbackError)
+            if (!cancelled) setStatus({ kind: 'unavailable' })
+          })
+      } else {
+        setStatus({ kind: 'pick' })
       }
     })
     return () => {
@@ -133,9 +141,18 @@ export function WorkspaceGate({ children }: { children: React.ReactNode }) {
     }
   }, [activate, needsWorkspace])
 
-  // Permission-lost mid-session → flip to reconnect.
+  // Permission-lost mid-session → flip to reconnect (or re-resolve fallback root).
   useEffect(() => {
     const unsubscribe = onPermissionLost(() => {
+      if (!hasNativeDirectoryPicker()) {
+        void resolveFallbackWorkspaceRoot()
+          .then((root) => activate(root))
+          .catch((error) => {
+            logger.error('Fallback workspace recovery failed', error)
+            setStatus({ kind: 'pick' })
+          })
+        return
+      }
       void (async () => {
         const record = await getWorkspaceHandleRecord()
         setStatus({ kind: 'reconnect', handleName: record?.name ?? 'workspace' })
@@ -144,11 +161,17 @@ export function WorkspaceGate({ children }: { children: React.ReactNode }) {
     return () => {
       unsubscribe()
     }
-  }, [])
+  }, [activate])
 
   const handlePick = useCallback(async () => {
     setError(null)
+    setIsBusy(true)
     try {
+      if (!hasNativeDirectoryPicker()) {
+        const fallbackRoot = await resolveFallbackWorkspaceRoot()
+        await activate(fallbackRoot)
+        return
+      }
       const handle = await window.showDirectoryPicker({
         id: 'freecut-workspace',
         mode: 'readwrite',
@@ -171,23 +194,38 @@ export function WorkspaceGate({ children }: { children: React.ReactNode }) {
       }
       logger.error('Folder pick failed', error)
       setError(t('projects.workspaceGate.folderPickFailed'))
+    } finally {
+      setIsBusy(false)
     }
   }, [activate, t])
 
   const handleReconnect = useCallback(async () => {
     setError(null)
-    const record = await getWorkspaceHandleRecord()
-    if (!record) {
-      setStatus({ kind: 'pick' })
-      return
+    setIsBusy(true)
+    try {
+      if (!hasNativeDirectoryPicker()) {
+        const fallbackRoot = await resolveFallbackWorkspaceRoot()
+        await activate(fallbackRoot)
+        return
+      }
+      const record = await getWorkspaceHandleRecord()
+      if (!record) {
+        setStatus({ kind: 'pick' })
+        return
+      }
+      const handle = record.handle as FileSystemDirectoryHandle
+      const permission = await requestHandlePermission(handle)
+      if (permission === 'granted') {
+        await activate(handle)
+        return
+      }
+      setError(t('projects.workspaceGate.reconnectPermissionDenied'))
+    } catch (error) {
+      logger.error('Folder reconnect failed', error)
+      setError(t('projects.workspaceGate.folderPickFailed'))
+    } finally {
+      setIsBusy(false)
     }
-    const handle = record.handle as FileSystemDirectoryHandle
-    const permission = await requestHandlePermission(handle)
-    if (permission === 'granted') {
-      await activate(handle)
-      return
-    }
-    setError(t('projects.workspaceGate.reconnectPermissionDenied'))
   }, [activate, t])
 
   // Routes that don't touch storage never wait on the gate — no splash, no
@@ -211,6 +249,7 @@ export function WorkspaceGate({ children }: { children: React.ReactNode }) {
     <WorkspaceGateSplash
       status={status}
       error={error}
+      isBusy={isBusy}
       onPickFolder={handlePick}
       onReconnect={handleReconnect}
     />
