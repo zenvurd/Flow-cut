@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react'
-import { ChevronDown, Settings2, Sparkles } from 'lucide-react'
+import { AudioWaveform, ChevronDown, Settings2, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -14,9 +14,12 @@ import {
   type AiDirectorSettings,
 } from '../services/ai-director-service'
 import {
+  animateKeyframes,
+  applyCutTransition,
   applyEffectToClips,
   batchAddCaptions,
   batchArrangeMedia,
+  beatSyncOverlays,
 } from '../utils/ai-director-macros'
 
 interface ChatMessage {
@@ -67,6 +70,18 @@ async function applyCommand(
       throw new Error('The command referenced clips that are not on this timeline.')
     const count = applyEffectToClips(command)
     return `Applied effects to ${count} clip${count === 1 ? '' : 's'}.`
+  }
+  if (command.action === 'animateKeyframes') {
+    const count = animateKeyframes(command)
+    return `Animated ${command.property} on ${count} clip${count === 1 ? '' : 's'} (${command.startSec}s–${command.endSec}s).`
+  }
+  if (command.action === 'applyCutTransition') {
+    const count = applyCutTransition(command)
+    return `Applied ${command.effectType} across ${count} cut${count === 1 ? '' : 's'} on the main track.`
+  }
+  if (command.action === 'beatSyncOverlays') {
+    const result = await beatSyncOverlays(command)
+    return `${result.mode === 'snapped' ? 'Snapped' : 'Placed'} ${result.syncedCount} overlay${result.syncedCount === 1 ? '' : 's'} across ${result.beatCount} detected beat${result.beatCount === 1 ? '' : 's'}.`
   }
   const count = batchAddCaptions(command)
   return `Added ${count} caption${count === 1 ? '' : 's'} to a new caption track.`
@@ -120,6 +135,62 @@ export function AiDirectorPanel() {
     }
   }
 
+  const handleBeatSyncOverlays = async () => {
+    if (busy) return
+    setBusy(true)
+    setStatus('Analyzing active audio track for beat peaks…')
+    try {
+      const result = await beatSyncOverlays()
+      const message = `${result.mode === 'snapped' ? 'Snapped' : 'Placed'} ${result.syncedCount} overlay${result.syncedCount === 1 ? '' : 's'} across ${result.beatCount} detected beat${result.beatCount === 1 ? '' : 's'}.`
+      setMessages((current) => [
+        ...current,
+        { role: 'user', text: 'Beat-Sync Overlays' },
+        { role: 'assistant', text: message },
+      ])
+      setStatus(message)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Beat-sync failed.'
+      setMessages((current) => [
+        ...current,
+        { role: 'assistant', text: `Could not beat-sync overlays: ${message}` },
+      ])
+      setStatus(`Could not beat-sync overlays: ${message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleAlternatingZoomPreset = async () => {
+    if (busy) return
+    setBusy(true)
+    setStatus('Applying Alternating Zoom (In/Out) + Shake preset…')
+    try {
+      const count = await batchArrangeMedia({
+        clipDurationSec: 2.5,
+        transitionType: 'none',
+        zoomEffect: true,
+        shakeEffect: true,
+        zoomMode: 'alternating',
+      })
+      const message = `Arranged ${count} clip${count === 1 ? '' : 's'} with Alternating Zoom (In/Out) + Shake.`
+      setMessages((current) => [
+        ...current,
+        { role: 'user', text: 'Alternating Zoom + Shake preset' },
+        { role: 'assistant', text: message },
+      ])
+      setStatus(message)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Preset failed.'
+      setMessages((current) => [
+        ...current,
+        { role: 'assistant', text: `Could not apply preset: ${message}` },
+      ])
+      setStatus(`Could not apply preset: ${message}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const userPrompt = prompt.trim()
@@ -130,9 +201,12 @@ export function AiDirectorPanel() {
       `Current timeline: ${clips.length} video/image clips, approximately ${durationSec.toFixed(1)} seconds. Imported video/image assets: ${importedMedia.length}.`,
       'Return exactly one JSON object with no markdown and no additional keys.',
       'Allowed actions:',
-      '{"action":"batchArrangeMedia","clipDurationSec":number,"transitionType":"none"|"crossfade","zoomEffect":boolean,"shakeEffect":boolean}',
+      '{"action":"batchArrangeMedia","clipDurationSec":number,"transitionType":"none"|"crossfade","zoomEffect":boolean,"shakeEffect":boolean,"zoomMode":"pulse"|"alternating"}',
       '{"action":"applyEffectToClips","clipIds":string[],"zoomIntensity":number 0..1,"shakeIntensity":number 0..1}',
       '{"action":"batchAddCaptions","lines":string[],"stylePreset":"clean"|"bold"|"cinematic"}',
+      '{"action":"animateKeyframes","target":"overlay"|"selected"|number,"property":"opacity"|"scale"|"x"|"y","startSec":number,"endSec":number,"from":number,"to":number}',
+      '{"action":"applyCutTransition","effectType":"crossfade"|"flash"|"zoom-punch","durationSec":number}',
+      '{"action":"beatSyncOverlays","minBeatIntervalSec":number}',
     ].join('\n')
     const mediaSummary = importedMedia.map((media) => media.fileName).join(', ')
     const completeUserPrompt = `${userPrompt}\nAvailable timeline clips: ${clipSummary || '(none)'}. Imported media: ${mediaSummary || '(none)'}.`
@@ -193,7 +267,8 @@ export function AiDirectorPanel() {
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto rounded-md bg-muted/30 p-2 text-xs">
               {messages.length === 0 ? (
                 <p className="text-muted-foreground">
-                  Control clips, effects, and captions with a local model or your own API key.
+                  Control clips, keyframe fades, cut transitions, beat-synced overlays, and captions
+                  with a local model or your own API key.
                 </p>
               ) : (
                 messages.map((message, index) => (
@@ -212,11 +287,34 @@ export function AiDirectorPanel() {
             <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
               {status}
             </p>
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                className="min-h-9 gap-1.5 text-xs"
+                onClick={() => void handleBeatSyncOverlays()}
+              >
+                <AudioWaveform className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Beat-Sync Overlays</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                className="min-h-9 text-xs"
+                onClick={() => void handleAlternatingZoomPreset()}
+              >
+                <span className="truncate">Alt Zoom + Shake</span>
+              </Button>
+            </div>
             <form onSubmit={handleSubmit} className="flex flex-col gap-2">
               <Textarea
                 value={prompt}
                 onChange={(event) => setPrompt(event.target.value)}
-                placeholder="Arrange my clips with a gentle zoom…"
+                placeholder="Fade overlay from 0 to 100 opacity between 48s and 50s…"
                 rows={2}
                 className="min-h-16 resize-y text-sm"
                 aria-label="Describe a timeline edit"
@@ -366,4 +464,4 @@ function AiDirectorSettingsDialog({
       </DialogContent>
     </Dialog>
   )
-}
+    }
