@@ -2,7 +2,7 @@ import type { CapacitorConfig } from '@capacitor/cli'
 
 const config: CapacitorConfig = {
   appId: 'com.freecut.editor',
-  appName: 'FreeCut',
+  appName: 'Flow Cut',
   webDir: 'dist',
   server: {
     androidScheme: 'http',
