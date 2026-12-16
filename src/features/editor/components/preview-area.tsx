@@ -149,7 +149,7 @@ const ProgramPreviewSurface = memo(function ProgramPreviewSurface({
 
   return (
     <ErrorBoundary level="component">
-      <div className="relative w-full h-full flex items-center justify-center [&_canvas]:max-w-full [&_canvas]:max-h-full [&_canvas]:object-contain max-lg:[&_canvas]:w-full max-lg:[&_canvas]:h-full">
+      <div className="relative w-full h-full min-h-0 flex items-center justify-center overflow-hidden [&_canvas]:max-w-full [&_canvas]:max-h-full [&_canvas]:object-contain max-lg:[&_p]:max-w-[240px] max-lg:[&_p]:mx-auto max-lg:[&_p]:text-center max-lg:[&_p]:text-xs max-lg:[&_p]:leading-relaxed">
         <VideoPreview
           project={project}
           containerSize={containerSize}
@@ -265,11 +265,24 @@ export const PreviewArea = memo(function PreviewArea({
 
     const updateSize = () => {
       const rect = element.getBoundingClientRect()
-      const effectivePadding =
-        rect.width < 1024 ? Math.min(editorLayout.previewPadding, 8) : editorLayout.previewPadding
-      const nextWidth = rect.width > 0 ? Math.max(1, Math.floor(rect.width - effectivePadding)) : 0
+      const computedStyle = getComputedStyle(element)
+      const horizontalPadding =
+        parseFloat(computedStyle.paddingLeft || '0') +
+        parseFloat(computedStyle.paddingRight || '0')
+      const verticalPadding =
+        parseFloat(computedStyle.paddingTop || '0') +
+        parseFloat(computedStyle.paddingBottom || '0')
+      const isCompactViewport =
+        typeof window !== 'undefined' ? window.innerWidth < 1024 : rect.width < 1024
+      const layoutPadding = isCompactViewport
+        ? Math.min(editorLayout.previewPadding, 8)
+        : editorLayout.previewPadding
+      const effectivePaddingX = Math.max(horizontalPadding, layoutPadding)
+      const effectivePaddingY = Math.max(verticalPadding, layoutPadding)
+      const nextWidth =
+        rect.width > 0 ? Math.max(1, Math.floor(rect.width - effectivePaddingX)) : 0
       const nextHeight =
-        rect.height > 0 ? Math.max(1, Math.floor(rect.height - effectivePadding)) : 0
+        rect.height > 0 ? Math.max(1, Math.floor(rect.height - effectivePaddingY)) : 0
 
       // Bail out when dimensions are unchanged to avoid redundant re-renders.
       setContainerSize((prev) => {
@@ -519,7 +532,7 @@ export const PreviewArea = memo(function PreviewArea({
   return (
     <div
       ref={splitContainerRef}
-      className="flex-1 flex min-h-0 min-w-0 h-full relative"
+      className="flex-1 flex min-h-0 min-w-0 w-full h-full overflow-hidden relative"
       role="region"
       aria-label="Preview area"
     >
@@ -554,7 +567,7 @@ export const PreviewArea = memo(function PreviewArea({
       )}
 
       <div
-        className={`flex flex-col min-w-0 min-h-0 h-full ${hasSidePanels ? '' : 'flex-1'}`}
+        className={`flex flex-col w-full h-full min-w-0 min-h-0 overflow-hidden ${hasSidePanels ? '' : 'flex-1'}`}
         style={hasSidePanels ? { width: `${programPanelPercent}%` } : undefined}
         role="region"
         aria-label="Program monitor"
@@ -568,10 +581,10 @@ export const PreviewArea = memo(function PreviewArea({
           </div>
         )}
 
-        <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        <div className="flex-1 flex flex-col w-full h-full min-w-0 min-h-0 overflow-hidden">
           <div
             ref={previewContainerRef}
-            className="flex-1 min-h-[100px] w-full relative overflow-hidden flex items-center justify-center"
+            className="flex-1 min-h-0 w-full relative flex items-center justify-center p-2 lg:p-0 overflow-hidden"
             aria-label="Preview canvas region"
           >
             <ProgramPreviewSurface
@@ -584,9 +597,9 @@ export const PreviewArea = memo(function PreviewArea({
 
           {isPenModeActive ? (
             <div
-              className="border-t border-border panel-header flex items-center px-3 flex-shrink-0 gap-3 overflow-hidden"
+              className="border-t border-border panel-header flex flex-wrap lg:flex-nowrap items-center px-3 py-1 lg:py-0 flex-shrink-0 gap-2 lg:gap-3 overflow-hidden"
               style={{
-                height: `calc(1.75rem + ${EDITOR_LAYOUT_CSS_VALUES.previewControlsHeight})`,
+                minHeight: `calc(1.75rem + ${EDITOR_LAYOUT_CSS_VALUES.previewControlsHeight})`,
               }}
               role="toolbar"
               aria-label="Path pen controls"
@@ -630,9 +643,9 @@ export const PreviewArea = memo(function PreviewArea({
             </div>
           ) : isPathEditModeActive ? (
             <div
-              className="border-t border-border panel-header flex items-center px-3 flex-shrink-0 gap-3 overflow-hidden"
+              className="border-t border-border panel-header flex flex-wrap lg:flex-nowrap items-center px-3 py-1 lg:py-0 flex-shrink-0 gap-2 lg:gap-3 overflow-hidden"
               style={{
-                height: `calc(1.75rem + ${EDITOR_LAYOUT_CSS_VALUES.previewControlsHeight})`,
+                minHeight: `calc(1.75rem + ${EDITOR_LAYOUT_CSS_VALUES.previewControlsHeight})`,
               }}
               role="toolbar"
               aria-label="Path edit controls"
@@ -688,8 +701,8 @@ export const PreviewArea = memo(function PreviewArea({
               </div>
             </div>
           ) : (
-            <InteractionLockRegion locked={false} overlayClassName="rounded-none">
-              <div className="flex flex-col flex-shrink-0">
+            <InteractionLockRegion locked={false} overlayClassName="rounded-none" className="shrink-0 w-full">
+              <div className="flex flex-col flex-shrink-0 w-full">
                 {previewChrome === 'edit' && (
                   <div className="hidden lg:flex border-t border-border panel-header h-7 items-center justify-center overflow-hidden px-3">
                     <div className="flex items-center gap-0">
@@ -700,19 +713,21 @@ export const PreviewArea = memo(function PreviewArea({
 
                 {/* Playback controls row */}
                 <div
-                  className="@container border-t border-border panel-header flex items-center justify-between gap-2 px-2.5 sm:px-3 overflow-hidden"
+                  className="@container shrink-0 w-full flex items-center justify-between gap-2 px-3 py-1.5 bg-zinc-950 border-t border-zinc-800 lg:panel-header lg:bg-transparent lg:border-border lg:py-0 overflow-hidden"
                   style={{ minHeight: EDITOR_LAYOUT_CSS_VALUES.previewControlsHeight }}
                 >
-                  <div className="flex shrink-0 items-center gap-1.5 min-w-0 lg:flex-1 lg:justify-start">
+                  <div className="flex shrink-0 items-center gap-1.5 min-w-0 lg:flex-1 lg:justify-start tabular-nums text-[11px] whitespace-nowrap max-lg:[&_*]:text-[11px] max-lg:[&_*]:tabular-nums">
                     <TimecodeDisplay fps={fps} totalFrames={totalFrames} />
-                    <ProgramShuttleIndicator />
+                    <div className="hidden lg:inline-flex items-center">
+                      <ProgramShuttleIndicator />
+                    </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center justify-center gap-1.5 sm:gap-2.5">
+                  <div className="flex items-center justify-center gap-1.5 sm:gap-2.5 shrink-0 max-lg:[&_button[aria-label*='Play']]:bg-orange-500 max-lg:[&_button[aria-label*='Pause']]:bg-orange-500 max-lg:[&_button[aria-label*='Play']]:text-white max-lg:[&_button[aria-label*='Pause']]:text-white max-lg:[&_button[aria-label*='Loop']]:hidden max-lg:[&_button[data-tooltip*='Loop']]:hidden max-lg:[&_button[aria-label*='Snapshot']]:hidden max-lg:[&_button[data-tooltip*='Snapshot']]:hidden max-lg:[&_button[aria-label*='Quality']]:hidden max-lg:[&_button[data-tooltip*='Quality']]:hidden">
                     <PlaybackControls totalFrames={totalFrames} fps={fps} />
                   </div>
 
-                  <div className="flex shrink-0 items-center justify-end lg:flex-1">
+                  <div className="flex shrink-0 items-center justify-end gap-1.5 lg:flex-1 max-lg:[&_button[aria-label*='Snapshot']]:hidden max-lg:[&_button[data-tooltip*='Snapshot']]:hidden max-lg:[&_button[aria-label*='Loop']]:hidden max-lg:[&_button[data-tooltip*='Loop']]:hidden max-lg:[&_button[aria-label*='Quality']]:hidden max-lg:[&_button[data-tooltip*='Quality']]:hidden">
                     <PreviewZoomControls />
                   </div>
                 </div>
