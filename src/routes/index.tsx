@@ -53,6 +53,16 @@ import { getWorkspaceRoot } from '@/infrastructure/storage/workspace-fs/root'
 const logger = createLogger('FlowCutHome')
 const PROJECTS_FOLDER_NAME = 'FreeCutProjects'
 
+type NewProjectAspectRatio = '9:16' | '16:9'
+
+const ASPECT_RATIO_PRESETS: Record<
+  NewProjectAspectRatio,
+  { label: string; width: number; height: number }
+> = {
+  '9:16': { label: '9:16 (1080×1920)', width: 1080, height: 1920 },
+  '16:9': { label: '16:9 (1920×1080)', width: 1920, height: 1080 },
+}
+
 const QUICK_TOOLS = [
   {
     id: 'ai-director',
@@ -103,6 +113,7 @@ function FlowCutHomePage() {
   const error = useProjectsError()
   const { loadProjects, createProject, updateProject } = useProjectActions()
 
+  const [aspectRatio, setAspectRatio] = useState<NewProjectAspectRatio>('9:16')
   const [isCreating, setIsCreating] = useState(false)
   const [editingProject, setEditingProject] = useState<Project | null>(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -121,6 +132,7 @@ function FlowCutHomePage() {
   const [isImporting, setIsImporting] = useState(false)
 
   const showInitialLoadingSpinner = isLoading && projects.length === 0
+  const selectedPreset = ASPECT_RATIO_PRESETS[aspectRatio]
 
   useEffect(() => {
     void loadProjects()
@@ -135,8 +147,8 @@ function FlowCutHomePage() {
       const created = await createProject({
         name,
         description: '',
-        width: 1080,
-        height: 1920,
+        width: selectedPreset.width,
+        height: selectedPreset.height,
         fps: 30,
       })
       if (created?.id) {
@@ -248,7 +260,7 @@ function FlowCutHomePage() {
     setProjectNameFromFile(extractProjectName(file.name))
     const workspace = isFileSystemAccessSupported() ? null : getWorkspaceRoot()
     setDestinationDir(workspace)
-    setDestinationName(workspace ? workspace.name || 'Flow-cut storage' : null)
+    setDestinationName(workspace ? workspace.name || 'Flow Cut storage' : null)
     setImportError(null)
     setImportProgress(null)
     setIsImporting(false)
@@ -260,7 +272,7 @@ function FlowCutHomePage() {
       const workspace = getWorkspaceRoot()
       if (workspace) {
         setDestinationDir(workspace)
-        setDestinationName(workspace.name || 'Flow-cut storage')
+        setDestinationName(workspace.name || 'Flow Cut storage')
       }
       return
     }
@@ -385,7 +397,7 @@ function FlowCutHomePage() {
       <div className="min-h-screen bg-background text-foreground pb-12">
         {/* Top Header */}
         <header
-          className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur-md"
+          className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur-md pt-[max(env(safe-area-inset-top),28px)]"
           data-no-marquee
         >
           <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
@@ -393,7 +405,7 @@ function FlowCutHomePage() {
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
                 <Clapperboard className="h-5 w-5" />
               </div>
-              <span className="text-lg font-bold tracking-tight truncate">Flow-cut</span>
+              <span className="text-lg font-bold tracking-tight truncate">Flow Cut</span>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
@@ -429,9 +441,45 @@ function FlowCutHomePage() {
           </div>
         </header>
 
-        <main className="max-w-5xl mx-auto px-4 pt-5 space-y-6">
+        <main className="max-w-5xl mx-auto px-4 pt-5 pb-[max(env(safe-area-inset-bottom),12px)] space-y-6">
           {/* Primary Hero Action Row */}
-          <section aria-label="Create or Import Project">
+          <section aria-label="Create or Import Project" className="space-y-3">
+            {/* Alight Motion-style Aspect Ratio Selector Pill */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">Canvas format</span>
+              <div
+                role="group"
+                aria-label="Project aspect ratio"
+                className="inline-flex items-center rounded-full border border-border bg-muted/60 p-0.5"
+              >
+                {(['9:16', '16:9'] as const).map((ratio) => {
+                  const preset = ASPECT_RATIO_PRESETS[ratio]
+                  const selected = aspectRatio === ratio
+                  return (
+                    <button
+                      key={ratio}
+                      type="button"
+                      onClick={() => setAspectRatio(ratio)}
+                      aria-pressed={selected}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                        selected
+                          ? 'bg-primary text-primary-foreground shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block rounded-[2px] border border-current ${
+                          ratio === '9:16' ? 'h-3.5 w-2' : 'h-2 w-3.5'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>{preset.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
@@ -445,7 +493,7 @@ function FlowCutHomePage() {
                 <div className="text-center">
                   <div className="text-base font-bold tracking-tight">+ New video</div>
                   <div className="text-xs text-primary-foreground/80">
-                    {isCreating ? 'Creating...' : 'Start from scratch'}
+                    {isCreating ? 'Creating...' : selectedPreset.label}
                   </div>
                 </div>
               </button>
@@ -647,7 +695,7 @@ function FlowCutHomePage() {
                   </Button>
                 ) : (
                   <p className="text-sm text-muted-foreground">
-                    {destinationName || 'Flow-cut storage'}
+                    {destinationName || 'Flow Cut storage'}
                   </p>
                 )}
 
@@ -770,4 +818,4 @@ function FlowCutHomePage() {
       </Dialog>
     </>
   )
-                }
+            }
