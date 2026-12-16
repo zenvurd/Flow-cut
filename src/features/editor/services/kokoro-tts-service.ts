@@ -3,6 +3,7 @@ import {
   localInferenceRuntimeRegistry,
   useLocalInferenceStore,
 } from '@/shared/state/local-inference'
+import type { KokoroVoiceGender, KokoroVoiceLanguage } from '@/shared/state/kokoro-voiceover-store'
 import { sanitizeAiOutputFileNameSegment } from '@/shared/utils/ai-output-filename'
 import {
   updateDownloadProgress,
@@ -64,38 +65,110 @@ export type KokoroTtsModel = keyof typeof MODEL_CONFIGS
 type KokoroTtsModelConfig = (typeof MODEL_CONFIGS)[KokoroTtsModel]
 export const KOKORO_TTS_BEST_MODEL: KokoroTtsModel = 'fp32'
 
+export const KOKORO_VOICE_LANGUAGE_OPTIONS: ReadonlyArray<{
+  value: KokoroVoiceLanguage
+  label: string
+}> = [
+  { value: 'english', label: 'English' },
+  { value: 'hindi', label: 'Hindi' },
+  { value: 'gujarati', label: 'Gujarati' },
+  { value: 'auto', label: 'Auto' },
+]
+
+export const KOKORO_VOICE_GENDER_OPTIONS: ReadonlyArray<{
+  value: KokoroVoiceGender
+  label: string
+}> = [
+  { value: 'male', label: 'Male' },
+  { value: 'female', label: 'Female' },
+]
+
+export const KOKORO_VOICE_PREVIEW_LINES: Record<KokoroVoiceLanguage, string> = {
+  english: 'Hi, I am Adam, and this is my voice—I hope you like it.',
+  hindi: 'नमस्ते, मैं आपकी आवाज़ हूँ, और यह कोकोरो वॉयस का प्रीव्यू है।',
+  gujarati: 'નમસ્તે, હું તમારો અવાજ છું, અને આ કોકોરો વૉઇસનો પ્રિવ્યુ છે.',
+  auto: 'Hi, I am Adam, and this is my voice—I hope you like it.',
+}
+
 export const KOKORO_TTS_VOICE_OPTIONS = [
-  { value: 'af_heart', label: 'Heart (US, F)' },
-  { value: 'af_bella', label: 'Bella (US, F)' },
-  { value: 'af_nicole', label: 'Nicole (US, F)' },
-  { value: 'af_sky', label: 'Sky (US, F)' },
-  { value: 'af_sarah', label: 'Sarah (US, F)' },
-  { value: 'af_alloy', label: 'Alloy (US, F)' },
-  { value: 'af_aoede', label: 'Aoede (US, F)' },
-  { value: 'af_jessica', label: 'Jessica (US, F)' },
-  { value: 'af_kore', label: 'Kore (US, F)' },
-  { value: 'af_nova', label: 'Nova (US, F)' },
-  { value: 'af_river', label: 'River (US, F)' },
-  { value: 'am_michael', label: 'Michael (US, M)' },
-  { value: 'am_fenrir', label: 'Fenrir (US, M)' },
-  { value: 'am_puck', label: 'Puck (US, M)' },
-  { value: 'am_adam', label: 'Adam (US, M)' },
-  { value: 'am_echo', label: 'Echo (US, M)' },
-  { value: 'am_eric', label: 'Eric (US, M)' },
-  { value: 'am_liam', label: 'Liam (US, M)' },
-  { value: 'am_onyx', label: 'Onyx (US, M)' },
-  { value: 'am_santa', label: 'Santa (US, M)' },
-  { value: 'bf_emma', label: 'Emma (UK, F)' },
-  { value: 'bf_isabella', label: 'Isabella (UK, F)' },
-  { value: 'bf_alice', label: 'Alice (UK, F)' },
-  { value: 'bf_lily', label: 'Lily (UK, F)' },
-  { value: 'bm_george', label: 'George (UK, M)' },
-  { value: 'bm_fable', label: 'Fable (UK, M)' },
-  { value: 'bm_lewis', label: 'Lewis (UK, M)' },
-  { value: 'bm_daniel', label: 'Daniel (UK, M)' },
+  { value: 'am_adam', label: 'Adam (US, M - Natural Default)', language: 'english', gender: 'male' },
+  { value: 'am_michael', label: 'Michael (US, M)', language: 'english', gender: 'male' },
+  { value: 'am_fenrir', label: 'Fenrir (US, M)', language: 'english', gender: 'male' },
+  { value: 'bm_george', label: 'George (UK, M)', language: 'english', gender: 'male' },
+  { value: 'am_puck', label: 'Puck (US, M)', language: 'english', gender: 'male' },
+  { value: 'am_echo', label: 'Echo (US, M)', language: 'english', gender: 'male' },
+  { value: 'am_eric', label: 'Eric (US, M)', language: 'english', gender: 'male' },
+  { value: 'am_liam', label: 'Liam (US, M)', language: 'english', gender: 'male' },
+  { value: 'am_onyx', label: 'Onyx (US, M)', language: 'english', gender: 'male' },
+  { value: 'am_santa', label: 'Santa (US, M)', language: 'english', gender: 'male' },
+  { value: 'bm_fable', label: 'Fable (UK, M)', language: 'english', gender: 'male' },
+  { value: 'bm_lewis', label: 'Lewis (UK, M)', language: 'english', gender: 'male' },
+  { value: 'bm_daniel', label: 'Daniel (UK, M)', language: 'english', gender: 'male' },
+  { value: 'af_heart', label: 'Heart (US, F)', language: 'english', gender: 'female' },
+  { value: 'af_bella', label: 'Bella (US, F)', language: 'english', gender: 'female' },
+  { value: 'af_sky', label: 'Sky (US, F)', language: 'english', gender: 'female' },
+  { value: 'bf_emma', label: 'Emma (UK, F)', language: 'english', gender: 'female' },
+  { value: 'af_nicole', label: 'Nicole (US, F)', language: 'english', gender: 'female' },
+  { value: 'af_sarah', label: 'Sarah (US, F)', language: 'english', gender: 'female' },
+  { value: 'af_alloy', label: 'Alloy (US, F)', language: 'english', gender: 'female' },
+  { value: 'af_aoede', label: 'Aoede (US, F)', language: 'english', gender: 'female' },
+  { value: 'af_jessica', label: 'Jessica (US, F)', language: 'english', gender: 'female' },
+  { value: 'af_kore', label: 'Kore (US, F)', language: 'english', gender: 'female' },
+  { value: 'af_nova', label: 'Nova (US, F)', language: 'english', gender: 'female' },
+  { value: 'af_river', label: 'River (US, F)', language: 'english', gender: 'female' },
+  { value: 'bf_isabella', label: 'Isabella (UK, F)', language: 'english', gender: 'female' },
+  { value: 'bf_alice', label: 'Alice (UK, F)', language: 'english', gender: 'female' },
+  { value: 'bf_lily', label: 'Lily (UK, F)', language: 'english', gender: 'female' },
+  { value: 'hm_omega', label: 'Omega (Hindi, M)', language: 'hindi', gender: 'male' },
+  { value: 'hm_psi', label: 'Psi (Hindi, M)', language: 'hindi', gender: 'male' },
+  { value: 'hf_alpha', label: 'Alpha (Hindi, F)', language: 'hindi', gender: 'female' },
+  { value: 'hf_beta', label: 'Beta (Hindi, F)', language: 'hindi', gender: 'female' },
+  { value: 'gm_default', label: 'Default (Gujarati, M)', language: 'gujarati', gender: 'male' },
+  { value: 'gf_default', label: 'Default (Gujarati, F)', language: 'gujarati', gender: 'female' },
 ] as const
 
 export type KokoroTtsVoice = (typeof KOKORO_TTS_VOICE_OPTIONS)[number]['value']
+export type KokoroTtsVoiceOption = (typeof KOKORO_TTS_VOICE_OPTIONS)[number]
+
+export function getFilteredKokoroVoiceOptions(
+  language: KokoroVoiceLanguage,
+  gender: KokoroVoiceGender,
+): KokoroTtsVoiceOption[] {
+  if (language === 'auto') {
+    return KOKORO_TTS_VOICE_OPTIONS.filter((option) => option.gender === gender)
+  }
+  return KOKORO_TTS_VOICE_OPTIONS.filter(
+    (option) => option.language === language && option.gender === gender,
+  )
+}
+
+export function inferKokoroTextLanguage(text: string): Exclude<KokoroVoiceLanguage, 'auto'> {
+  if (/[\u0900-\u097F]/.test(text)) return 'hindi'
+  if (/[\u0A80-\u0AFF]/.test(text)) return 'gujarati'
+  return 'english'
+}
+
+export function resolvePrimaryKokoroVoice(voiceOrBlend: string): KokoroTtsVoice {
+  const trimmed = voiceOrBlend.trim()
+  if (!trimmed) return 'am_adam'
+
+  const parts = trimmed
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      const [idPart, weightPart] = entry.split(':')
+      const id = (idPart ?? '').trim()
+      const weight = weightPart !== undefined ? Number.parseFloat(weightPart) : 1
+      return { id, weight: Number.isFinite(weight) ? weight : 1 }
+    })
+    .filter((entry) => entry.id.length > 0)
+    .sort((a, b) => b.weight - a.weight)
+
+  const candidate = parts[0]?.id ?? trimmed
+  const known = KOKORO_TTS_VOICE_OPTIONS.find((option) => option.value === candidate)
+  return known ? known.value : 'am_adam'
+}
 
 function createOutputFileName(text: string, voice: KokoroTtsVoice, model: KokoroTtsModel): string {
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
@@ -137,7 +210,7 @@ function splitSentenceLikeUnits(text: string): string[] {
   const units: string[] = []
 
   for (const paragraph of paragraphs) {
-    const sentences = paragraph.match(/[^.!?;:,\n]+(?:[.!?;:,]+|$)/g) ?? [paragraph]
+    const sentences = paragraph.match(/[^.!?;:,\n।॥]+(?:[.!?;:,।॥]+|$)/g) ?? [paragraph]
     for (const sentence of sentences) {
       const trimmed = sentence.trim()
       if (trimmed) {
@@ -513,6 +586,8 @@ class KokoroTtsService {
       unsupportedMessage: 'WebGPU is not available in this browser.',
     })
 
+    const resolvedVoice = resolvePrimaryKokoroVoice(voice)
+
     return this.withGenerationLock(model, async () => {
       const runtime = await this.ensureRuntime(model, onProgress)
 
@@ -527,7 +602,7 @@ class KokoroTtsService {
 
         for (const [index, segment] of segments.entries()) {
           onProgress?.(`Generating speech segment ${index + 1}/${segments.length}...`)
-          const audio = await runtime.tts.generate(segment, { voice, speed })
+          const audio = await runtime.tts.generate(segment, { voice: resolvedVoice, speed })
           const chunks = getRawAudioChunks(audio)
           if (!chunks || chunks.length === 0) {
             throw new Error('Kokoro returned an empty audio segment.')
@@ -545,7 +620,7 @@ class KokoroTtsService {
         }
 
         const blob = createWavBlob(collectedChunks, sampleRate)
-        const file = new File([blob], createOutputFileName(trimmedText, voice, model), {
+        const file = new File([blob], createOutputFileName(trimmedText, resolvedVoice, model), {
           type: 'audio/wav',
           lastModified: Date.now(),
         })
