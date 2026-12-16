@@ -1,440 +1,773 @@
-import { createFileRoute, Link } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { useEffect, useRef, useState } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import {
-  Layers,
-  ArrowRight,
-  Play,
-  Download,
-  Star,
-  ExternalLink,
-  BookOpen,
-  Search,
-  AudioLines,
-  Keyboard,
-  History,
-  Palette,
-  WandSparkles,
+  Plus,
+  Upload,
+  Settings,
+  Sparkles,
+  Mic,
+  Captions,
+  Music,
+  FolderOpen,
+  File,
+  Cpu,
+  HardDrive,
+  CheckCircle2,
+  Clapperboard,
 } from 'lucide-react'
-import { FreeCutLogo } from '@/components/brand/freecut-logo'
-import { DiscordIcon } from '@/components/brand/discord-icon'
+import { createLogger } from '@/shared/logging/logger'
+import { blobUrlManager } from '@/infrastructure/browser/blob-url-manager'
+import { clearPendingMediaRequests } from '@/features/media-library/utils/media-resolver-requests'
 import { Button } from '@/components/ui/button'
-import { DISCORD_INVITE_URL } from '@/config/community'
 import {
-  isGitHubStarsCacheFresh,
-  readGitHubStarsCache,
-  refreshGitHubStarCount,
-} from '@/shared/utils/github-stars'
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from '@/components/ui/dialog'
+import { Progress } from '@/components/ui/progress'
+import { ProjectList } from '@/features/projects/components/project-list'
+import { EditProjectForm } from '@/features/projects/components/project-form'
+import { useProjectActions } from '@/features/projects/hooks/use-project-actions'
 import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from '@/components/ui/accordion'
+  useProjects,
+  useProjectsLoading,
+  useProjectsError,
+} from '@/features/projects/hooks/use-project-selectors'
+import type { Project } from '@/types/project'
+import type { ProjectFormData } from '@/features/projects/utils/validation'
+import type { ImportProgress } from '@/features/project-bundle/types/bundle'
+import { BUNDLE_EXTENSION } from '@/features/project-bundle/types/bundle'
+import { LegacyMigrationBanner } from '@/features/projects/components/legacy-migration-banner'
+import { LegacyMigrationErrors } from '@/features/projects/components/legacy-migration-errors'
+import { TrashSection } from '@/features/projects/components/trash-section'
+import { WorkspaceIndicator } from '@/features/workspace-gate'
+import { LanguageSwitcher } from '@/shared/ui/language-switcher'
+import { isFileSystemAccessSupported } from '@/infrastructure/storage/handles-db'
+import { getWorkspaceRoot } from '@/infrastructure/storage/workspace-fs/root'
+
+const logger = createLogger('FlowCutHome')
+const PROJECTS_FOLDER_NAME = 'FreeCutProjects'
+
+const QUICK_TOOLS = [
+  {
+    id: 'ai-director',
+    label: 'AI Director',
+    defaultProjectName: 'AI Director',
+    icon: Sparkles,
+    accentClass: 'bg-violet-500/15 text-violet-400 border-violet-500/25',
+  },
+  {
+    id: 'kokoro-voice',
+    label: 'Kokoro Voice',
+    defaultProjectName: 'Kokoro Voice',
+    icon: Mic,
+    accentClass: 'bg-sky-500/15 text-sky-400 border-sky-500/25',
+  },
+  {
+    id: 'auto-captions',
+    label: 'Auto Captions',
+    defaultProjectName: 'Auto Captions',
+    icon: Captions,
+    accentClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25',
+  },
+  {
+    id: 'beat-sync',
+    label: 'Beat Sync',
+    defaultProjectName: 'Beat Sync',
+    icon: Music,
+    accentClass: 'bg-amber-500/15 text-amber-400 border-amber-500/25',
+  },
+] as const
 
 export const Route = createFileRoute('/')({
-  component: LandingPage,
+  beforeLoad: async () => {
+    blobUrlManager.releaseAll()
+    clearPendingMediaRequests()
+    const { useProjectStore } = await import('@/features/projects/stores/project-store')
+    await useProjectStore.getState().loadProjects()
+  },
+  component: FlowCutHomePage,
 })
 
-const showcaseItems = [
-  {
-    id: 'timeline',
-    titleKey: 'projects.landing.showcase.timeline.title',
-    descriptionKey: 'projects.landing.showcase.timeline.description',
-    icon: Layers,
-    media: '/assets/landing/timeline.png',
-  },
-  {
-    id: 'keyframe',
-    titleKey: 'projects.landing.showcase.keyframe.title',
-    descriptionKey: 'projects.landing.showcase.keyframe.description',
-    icon: Play,
-    media: '/assets/landing/dopesheet.png',
-  },
-  {
-    id: 'semantic',
-    titleKey: 'projects.landing.showcase.semantic.title',
-    descriptionKey: 'projects.landing.showcase.semantic.description',
-    icon: Search,
-    media: '/assets/landing/semantic.png',
-  },
-  {
-    id: 'export',
-    titleKey: 'projects.landing.showcase.export.title',
-    descriptionKey: 'projects.landing.showcase.export.description',
-    icon: Download,
-    media: '/assets/landing/export.png',
-  },
-  {
-    id: 'audioEq',
-    titleKey: 'projects.landing.showcase.audioEq.title',
-    descriptionKey: 'projects.landing.showcase.audioEq.description',
-    icon: AudioLines,
-    media: '/assets/landing/eq.png',
-  },
-  {
-    id: 'hotkeys',
-    titleKey: 'projects.landing.showcase.hotkeys.title',
-    descriptionKey: 'projects.landing.showcase.hotkeys.description',
-    icon: Keyboard,
-    media: '/assets/landing/hotkeys.png',
-  },
-  {
-    id: 'motion',
-    titleKey: 'projects.landing.showcase.motion.title',
-    descriptionKey: 'projects.landing.showcase.motion.description',
-    icon: WandSparkles,
-    media: '/assets/landing/motion.png',
-  },
-  {
-    id: 'colorGrade',
-    titleKey: 'projects.landing.showcase.colorGrade.title',
-    descriptionKey: 'projects.landing.showcase.colorGrade.description',
-    icon: Palette,
-    media: '/assets/landing/colorgrade.png',
-  },
-]
+function FlowCutHomePage() {
+  const navigate = useNavigate()
+  const { t } = useTranslation()
 
-function useGitHubStarCount(): number | null {
-  const [initialCache] = useState(readGitHubStarsCache)
-  const [starCount, setStarCount] = useState<number | null>(initialCache?.stars ?? null)
+  const isLoading = useProjectsLoading()
+  const projects = useProjects()
+  const error = useProjectsError()
+  const { loadProjects, createProject, updateProject } = useProjectActions()
+
+  const [isCreating, setIsCreating] = useState(false)
+  const [editingProject, setEditingProject] = useState<Project | null>(null)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [settingsDialogOpen, setSettingsDialogOpen] = useState(false)
+
+  // Import state
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [pendingImportFile, setPendingImportFile] = useState<File | null>(null)
+  const [projectNameFromFile, setProjectNameFromFile] = useState<string | null>(null)
+  const [destinationDir, setDestinationDir] = useState<FileSystemDirectoryHandle | null>(null)
+  const [destinationName, setDestinationName] = useState<string | null>(null)
+  const [useProjectsFolder, setUseProjectsFolder] = useState(true)
+  const [importDialogOpen, setImportDialogOpen] = useState(false)
+  const [importProgress, setImportProgress] = useState<ImportProgress | null>(null)
+  const [importError, setImportError] = useState<string | null>(null)
+  const [isImporting, setIsImporting] = useState(false)
+
+  const showInitialLoadingSpinner = isLoading && projects.length === 0
 
   useEffect(() => {
-    if (initialCache && isGitHubStarsCacheFresh(initialCache)) return
+    void loadProjects()
+  }, [loadProjects])
 
-    let active = true
-    void refreshGitHubStarCount().then((count) => {
-      if (active && count !== null) setStarCount(count)
-    })
-    return () => {
-      active = false
+  const handleCreateAndOpen = async (baseName: string) => {
+    if (isCreating) return
+    setIsCreating(true)
+    try {
+      const nextIndex = projects.length + 1
+      const name = baseName === 'New video' ? `New video ${nextIndex}` : `${baseName} ${nextIndex}`
+      const created = await createProject({
+        name,
+        description: '',
+        width: 1080,
+        height: 1920,
+        fps: 30,
+      })
+      if (created?.id) {
+        await navigate({ to: '/editor/$projectId', params: { projectId: created.id } })
+      }
+    } catch (err) {
+      logger.error('Failed to create project:', err)
+      toast.error(t('projects.toasts.createFailed', 'Failed to create project'), {
+        description: t('projects.tryAgain', 'Please try again.'),
+      })
+    } finally {
+      setIsCreating(false)
     }
-  }, [initialCache])
+  }
 
-  return starCount
-}
+  const extractProjectName = (fileName: string): string => {
+    let name = fileName.replace(/\.(zip|fcproj|json)$/i, '')
+    name = name.replace(/\s*\(\d+\)$/, '')
+    name = name.replace(/\.freecut$/i, '')
+    return name || 'Imported Project'
+  }
 
-function GitHubStarCount({ count }: { count: number | null }) {
-  if (count === null) return null
+  const isValidBundleFile = (fileName: string): boolean => {
+    return /\.freecut(\s*\(\d+\))?\.zip$/i.test(fileName) || /\.zip$/i.test(fileName)
+  }
+
+  const isJsonProjectFile = (fileName: string): boolean => {
+    return /\.(fcproj|json)$/i.test(fileName)
+  }
+
+  const handleImportClick = () => {
+    fileInputRef.current?.click()
+  }
+
+  const handleJsonOrFcprojImport = async (file: File) => {
+    setIsImporting(true)
+    setImportDialogOpen(true)
+    setImportError(null)
+    setImportProgress({ percent: 30, stage: 'validating' })
+
+    try {
+      const rawText = await file.text()
+      const parsed = JSON.parse(rawText) as {
+        name?: unknown
+        description?: unknown
+        width?: unknown
+        height?: unknown
+        fps?: unknown
+        metadata?: { width?: unknown; height?: unknown; fps?: unknown }
+      }
+
+      const rawWidth = Number(parsed.metadata?.width ?? parsed.width)
+      const rawHeight = Number(parsed.metadata?.height ?? parsed.height)
+      const rawFps = Number(parsed.metadata?.fps ?? parsed.fps)
+
+      const projectData: ProjectFormData = {
+        name:
+          typeof parsed.name === 'string' && parsed.name.trim()
+            ? parsed.name.trim()
+            : extractProjectName(file.name),
+        description: typeof parsed.description === 'string' ? parsed.description : '',
+        width: Number.isFinite(rawWidth) && rawWidth >= 320 ? rawWidth : 1080,
+        height: Number.isFinite(rawHeight) && rawHeight >= 240 ? rawHeight : 1920,
+        fps: Number.isFinite(rawFps) && rawFps >= 1 ? rawFps : 30,
+      }
+
+      setImportProgress({ percent: 75, stage: 'linking' })
+      const created = await createProject(projectData)
+      await loadProjects()
+      setImportProgress({ percent: 100, stage: 'complete' })
+      setImportDialogOpen(false)
+      setIsImporting(false)
+      setImportProgress(null)
+
+      if (created?.id) {
+        toast.success(`Imported "${projectData.name}"`)
+        await navigate({ to: '/editor/$projectId', params: { projectId: created.id } })
+      }
+    } catch (err) {
+      logger.error('Failed to import .fcproj / .json file:', err)
+      setImportError(err instanceof Error ? err.message : 'Invalid .fcproj or .json project file.')
+      setImportProgress(null)
+      setIsImporting(false)
+    }
+  }
+
+  const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+
+    event.target.value = ''
+
+    if (isJsonProjectFile(file.name)) {
+      void handleJsonOrFcprojImport(file)
+      return
+    }
+
+    if (!isValidBundleFile(file.name)) {
+      setImportError(
+        t('projects.import.invalidFile', {
+          extension: `${BUNDLE_EXTENSION}, .fcproj, or .json`,
+        }),
+      )
+      setImportDialogOpen(true)
+      return
+    }
+
+    setPendingImportFile(file)
+    setProjectNameFromFile(extractProjectName(file.name))
+    const workspace = isFileSystemAccessSupported() ? null : getWorkspaceRoot()
+    setDestinationDir(workspace)
+    setDestinationName(workspace ? workspace.name || 'Flow-cut storage' : null)
+    setImportError(null)
+    setImportProgress(null)
+    setIsImporting(false)
+    setImportDialogOpen(true)
+  }
+
+  const handleSelectDestination = async () => {
+    if (!isFileSystemAccessSupported()) {
+      const workspace = getWorkspaceRoot()
+      if (workspace) {
+        setDestinationDir(workspace)
+        setDestinationName(workspace.name || 'Flow-cut storage')
+      }
+      return
+    }
+
+    try {
+      const dirHandle = await window.showDirectoryPicker({
+        id: 'freecut-import',
+        mode: 'readwrite',
+        startIn: 'documents',
+      })
+      setDestinationDir(dirHandle)
+      setDestinationName(dirHandle.name)
+      setImportError(null)
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return
+      }
+      if (
+        err instanceof DOMException &&
+        (err.name === 'NotAllowedError' || err.name === 'SecurityError')
+      ) {
+        setImportError(t('projects.import.cannotSelectSystemFolders'))
+        return
+      }
+      logger.error('Failed to select directory:', err)
+      setImportError(t('projects.import.selectDestinationFailed'))
+    }
+  }
+
+  const handleStartImport = async () => {
+    if (!pendingImportFile || !destinationDir) return
+
+    setIsImporting(true)
+    setImportProgress({ percent: 0, stage: 'validating' })
+
+    try {
+      let finalDestination = destinationDir
+      if (useProjectsFolder) {
+        try {
+          finalDestination = await destinationDir.getDirectoryHandle(PROJECTS_FOLDER_NAME, {
+            create: true,
+          })
+        } catch (err) {
+          logger.error('Failed to create FreeCutProjects folder:', err)
+          throw new Error(t('projects.import.createFolderFailed', { folder: PROJECTS_FOLDER_NAME }))
+        }
+      }
+
+      const { importProjectBundle } =
+        await import('@/features/project-bundle/services/bundle-import-service')
+
+      const result = await importProjectBundle(
+        pendingImportFile,
+        finalDestination,
+        {},
+        (progress) => {
+          setImportProgress(progress)
+        },
+      )
+
+      await loadProjects()
+      handleCloseImportDialog()
+      await navigate({ to: '/editor/$projectId', params: { projectId: result.project.id } })
+    } catch (err) {
+      logger.error('Import failed:', err)
+      setImportError(err instanceof Error ? err.message : t('projects.import.importFailed'))
+      setImportProgress(null)
+      setIsImporting(false)
+    }
+  }
+
+  const handleCloseImportDialog = () => {
+    if (isImporting) return
+    setImportDialogOpen(false)
+    setPendingImportFile(null)
+    setProjectNameFromFile(null)
+    setDestinationDir(null)
+    setDestinationName(null)
+    setImportError(null)
+    setImportProgress(null)
+    setIsImporting(false)
+  }
+
+  const getFullDestinationPath = (): string => {
+    if (!destinationName) return ''
+    const parts = [destinationName]
+    if (useProjectsFolder) parts.push(PROJECTS_FOLDER_NAME)
+    if (projectNameFromFile) parts.push(projectNameFromFile)
+    return parts.join('/')
+  }
+
+  const formatFileSize = (bytes: number): string => {
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  }
+
+  const handleEditProject = (project: Project) => {
+    setEditingProject(project)
+  }
+
+  const handleEditSubmit = async (data: ProjectFormData) => {
+    if (!editingProject) return
+
+    setIsSubmitting(true)
+    try {
+      await updateProject(editingProject.id, data)
+      setEditingProject(null)
+    } catch (err) {
+      logger.error('Failed to update project:', err)
+      toast.error(t('projects.toasts.updateFailed'), { description: t('projects.tryAgain') })
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const workspaceRoot = getWorkspaceRoot()
+  const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator
+
   return (
-    <span className="rounded-md bg-primary/10 px-1.5 py-0.5 text-xs tabular-nums text-primary">
-      {new Intl.NumberFormat().format(count)}
-    </span>
-  )
-}
+    <>
+      <div className="min-h-screen bg-background text-foreground pb-12">
+        {/* Top Header */}
+        <header
+          className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur-md"
+          data-no-marquee
+        >
+          <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
+                <Clapperboard className="h-5 w-5" />
+              </div>
+              <span className="text-lg font-bold tracking-tight truncate">Flow-cut</span>
+            </div>
 
-function LandingPage() {
-  const { t } = useTranslation()
-  const githubStarCount = useGitHubStarCount()
-  const faqItems: Array<{ id?: string; question: string; answer: React.ReactNode }> = [
-    {
-      question: t('projects.landing.faq.free.question'),
-      answer: t('projects.landing.faq.free.answer'),
-    },
-    {
-      question: t('projects.landing.faq.install.question'),
-      answer: t('projects.landing.faq.install.answer'),
-    },
-    {
-      question: t('projects.landing.faq.storage.question'),
-      answer: t('projects.landing.faq.storage.answer'),
-    },
-    {
-      id: 'browser-support',
-      question: t('projects.landing.faq.browsers.question'),
-      answer: (
-        <>
-          <p className="mb-3">{t('projects.landing.faq.browsers.answerP1')}</p>
-          <p>
-            <Trans
-              i18nKey="projects.landing.faq.browsers.answerP2"
-              components={{
-                strong: <strong />,
-                code: <code className="rounded bg-muted px-1 py-0.5 text-xs" />,
-              }}
-            />
-          </p>
-        </>
-      ),
-    },
-    {
-      question: t('projects.landing.faq.exportFormats.question'),
-      answer: t('projects.landing.faq.exportFormats.answer'),
-    },
-    {
-      question: t('projects.landing.faq.future.question'),
-      answer: t('projects.landing.faq.future.answer'),
-    },
-    {
-      question: t('projects.landing.faq.shoutout.question'),
-      answer: (
-        <>
-          <p className="mb-3">
-            <Trans
-              i18nKey="projects.landing.faq.shoutout.answerP1"
-              components={{
-                link: (
-                  <a
-                    href="https://mediabunny.dev/"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary underline hover:text-primary/80"
-                  />
-                ),
-              }}
-            />
-          </p>
-          <p className="mb-2 font-medium text-foreground">
-            {t('projects.landing.faq.shoutout.builtWith')}
-          </p>
-          <ul className="list-disc pl-5 space-y-1">
-            <li>React</li>
-            <li>TypeScript</li>
-            <li>Vite</li>
-            <li>Shadcn</li>
-          </ul>
-        </>
-      ),
-    },
-  ]
-  return (
-    <div className="min-h-screen bg-background text-foreground select-text">
-      {/* Hero Section */}
-      <section className="relative flex min-h-[60vh] flex-col items-center justify-center px-6 py-12">
-        {/* Subtle gradient background */}
-        <div className="pointer-events-none absolute inset-0 overflow-hidden">
-          <div className="absolute left-1/2 top-1/2 h-[600px] w-[600px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary/5 blur-3xl" />
-        </div>
-
-        <div className="relative z-10 flex flex-col items-center text-center animate-fade-in">
-          <div className="mb-6 flex items-center gap-3">
-            <FreeCutLogo size="lg" />
-            <span className="rounded-full bg-primary/15 px-3 py-1 text-xs font-medium text-primary">
-              {t('projects.landing.beta')}
-            </span>
-          </div>
-
-          <h1 className="mb-4 max-w-2xl text-4xl font-bold tracking-tight sm:text-5xl md:text-6xl">
-            <Trans
-              i18nKey="projects.landing.heroTitle"
-              components={{ accent: <span className="text-primary" /> }}
-            />
-          </h1>
-
-          <p className="mb-6 max-w-lg text-lg text-muted-foreground sm:text-xl">
-            {t('projects.landing.heroSubtitle')}
-          </p>
-
-          <p className="mb-6 max-w-lg text-sm text-amber-600 dark:text-amber-500">
-            {t('projects.landing.disclaimer')}
-          </p>
-
-          <div className="flex flex-col items-center gap-4 sm:flex-row sm:flex-wrap sm:justify-center">
-            <Button asChild size="lg" className="gap-2 px-8">
-              <Link to="/projects">
-                {t('projects.landing.getStarted')}
-                <ArrowRight className="h-4 w-4" />
-              </Link>
-            </Button>
-
-            <Button asChild variant="outline" size="lg" className="gap-2 px-8">
-              <Link to="/changelog">
-                <History className="h-4 w-4" />
-                {t('projects.landing.viewChangelog')}
-              </Link>
-            </Button>
-
-            <Button asChild variant="outline" size="lg" className="gap-2">
-              <Link to="/docs">
-                <BookOpen className="h-4 w-4" />
-                Docs
-              </Link>
-            </Button>
-
-            <Button asChild variant="outline" size="lg" className="gap-2">
-              <a href={DISCORD_INVITE_URL} target="_blank" rel="noopener noreferrer">
-                <DiscordIcon className="h-4 w-4" />
-                Join Discord
-              </a>
-            </Button>
-
-            <Button asChild variant="outline" size="lg" className="gap-2">
-              <a
-                href="https://github.com/walterlow/freecut"
-                target="_blank"
-                rel="noopener noreferrer"
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-1.5 rounded-xl"
+                onClick={handleImportClick}
               >
-                <Star className="h-4 w-4" />
-                {t('projects.landing.starOnGitHub')}
-                <GitHubStarCount count={githubStarCount} />
-              </a>
-            </Button>
-          </div>
-        </div>
-      </section>
-
-      {/* Showcase Bento Grid */}
-      <section className="border-t border-border px-6 py-20">
-        <div className="mx-auto max-w-6xl">
-          <div className="mb-12 text-center">
-            <h2 className="mb-4 text-3xl font-bold tracking-tight sm:text-4xl">
-              {t('projects.landing.showcaseHeading')}
-            </h2>
-            <p className="mx-auto max-w-2xl text-muted-foreground">
-              {t('projects.landing.showcaseSubheading')}
-            </p>
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-2">
-            {showcaseItems.map((item) => (
-              <div
-                key={item.id}
-                className="group relative overflow-hidden rounded-xl border border-border bg-card transition-[border-color,box-shadow] duration-150 hover:border-primary/50 hover:shadow-lg hover:shadow-primary/5"
+                <Upload className="h-4 w-4" />
+                <span className="hidden xs:inline sm:inline">Import Project</span>
+                <span className="xs:hidden sm:hidden">Import</span>
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="gap-1.5 rounded-xl"
+                onClick={() => setSettingsDialogOpen(true)}
+                aria-label="Settings and AI Status"
               >
-                <div className="relative aspect-[16/10] w-full overflow-hidden bg-black">
-                  <img
-                    src={item.media}
-                    alt={t(item.titleKey)}
-                    loading="lazy"
-                    className="h-full w-full object-contain transition-transform duration-500 group-hover:scale-[1.02]"
-                  />
+                <Settings className="h-4 w-4" />
+                <span className="hidden sm:inline">Settings / AI Status</span>
+              </Button>
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".fcproj,.json,.zip"
+              onChange={handleFileSelect}
+              className="hidden"
+            />
+          </div>
+        </header>
+
+        <main className="max-w-5xl mx-auto px-4 pt-5 space-y-6">
+          {/* Primary Hero Action Row */}
+          <section aria-label="Create or Import Project">
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={isCreating}
+                onClick={() => void handleCreateAndOpen('New video')}
+                className="group relative flex flex-col items-center justify-center gap-2 rounded-2xl bg-primary px-4 py-6 text-primary-foreground shadow-md transition-transform active:scale-[0.98] hover:opacity-95 disabled:opacity-60"
+              >
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary-foreground/15">
+                  <Plus className="h-7 w-7 stroke-[2.5]" />
                 </div>
-
-                {/* Content overlay */}
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-card via-card/95 to-transparent p-4 pt-8">
-                  <div className="flex items-center gap-2">
-                    <div className="flex h-8 w-8 items-center justify-center rounded-md bg-primary/10">
-                      <item.icon className="h-4 w-4 text-primary" />
-                    </div>
-                    <div>
-                      <h3 className="font-semibold">{t(item.titleKey)}</h3>
-                      <p className="text-xs text-muted-foreground">{t(item.descriptionKey)}</p>
-                    </div>
+                <div className="text-center">
+                  <div className="text-base font-bold tracking-tight">+ New video</div>
+                  <div className="text-xs text-primary-foreground/80">
+                    {isCreating ? 'Creating...' : 'Start from scratch'}
                   </div>
                 </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
+              </button>
 
-      {/* Demo Video Section */}
-      <section className="border-t border-border px-6 py-20">
-        <div className="mx-auto max-w-4xl">
-          <div className="mb-10 text-center">
-            <h2 className="mb-4 text-3xl font-bold tracking-tight sm:text-4xl">
-              {t('projects.landing.seeItInAction')}
-            </h2>
-            <p className="mx-auto max-w-2xl text-muted-foreground">
-              {t('projects.landing.seeItInActionSubheading')}
-            </p>
+              <button
+                type="button"
+                onClick={handleImportClick}
+                className="group flex flex-col items-center justify-center gap-2 rounded-2xl border border-border bg-card px-4 py-6 text-foreground shadow-sm transition-all active:scale-[0.98] hover:border-primary/50 hover:bg-card/80"
+              >
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted">
+                  <Upload className="h-6 w-6 text-primary" />
+                </div>
+                <div className="text-center">
+                  <div className="text-base font-semibold tracking-tight">Import Project</div>
+                  <div className="text-xs text-muted-foreground">.fcproj / .json / .zip</div>
+                </div>
+              </button>
+            </div>
+          </section>
+
+          {/* Quick Tools Row */}
+          <section aria-label="Quick Tools">
+            <div className="grid grid-cols-4 gap-2 sm:gap-3">
+              {QUICK_TOOLS.map((tool) => {
+                const Icon = tool.icon
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    disabled={isCreating}
+                    onClick={() => void handleCreateAndOpen(tool.defaultProjectName)}
+                    className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-border bg-card/70 px-2 py-3 text-center transition-all active:scale-[0.97] hover:border-primary/40 hover:bg-card disabled:opacity-60"
+                  >
+                    <div
+                      className={`flex h-9 w-9 items-center justify-center rounded-lg border ${tool.accentClass}`}
+                    >
+                      <Icon className="h-4 w-4" />
+                    </div>
+                    <span className="text-[11px] sm:text-xs font-medium leading-tight text-foreground line-clamp-1">
+                      {tool.label}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+
+          {/* Error state */}
+          {error && (
+            <div className="panel-bg border border-destructive/50 rounded-xl p-4 text-destructive">
+              <p className="font-medium">{t('projects.errorLoading')}</p>
+              <p className="text-sm mt-1">{error}</p>
+            </div>
+          )}
+
+          {/* Legacy IDB migration banners */}
+          <div className="space-y-3">
+            <LegacyMigrationBanner onMigrated={loadProjects} />
+            <LegacyMigrationErrors onRetried={loadProjects} />
           </div>
 
-          <a
-            href="https://www.youtube.com/watch?v=2EWVUXpNntk"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="group block overflow-hidden rounded-xl border border-border bg-card shadow-lg transition-colors hover:border-primary/50"
-          >
-            <div className="relative aspect-video w-full overflow-hidden bg-muted">
-              <picture>
-                <source srcSet="/assets/landing/main.webp" type="image/webp" />
-                <img
-                  src="/assets/landing/main.png"
-                  alt={t('projects.landing.demoPreviewAlt')}
-                  loading="lazy"
-                  decoding="async"
-                  width={1920}
-                  height={959}
-                  className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
-                />
-              </picture>
-              <div className="absolute inset-0 bg-black/30 transition-colors group-hover:bg-black/20" />
-              <div className="absolute inset-0 flex items-center justify-center">
-                <div className="flex h-20 w-20 items-center justify-center rounded-full border border-white/30 bg-black/55 text-white shadow-2xl backdrop-blur-sm">
-                  <Play className="ml-1 h-8 w-8 fill-current" />
+          {/* Projects Section */}
+          <section aria-label="Projects" className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold tracking-tight">Projects</h2>
+              <span className="text-xs text-muted-foreground">
+                {projects.length} {projects.length === 1 ? 'project' : 'projects'}
+              </span>
+            </div>
+
+            {showInitialLoadingSpinner ? (
+              <div className="py-16 flex items-center justify-center">
+                <div className="text-center">
+                  <div className="w-10 h-10 border-4 border-primary/20 border-t-primary rounded-full animate-spin mx-auto mb-3" />
+                  <p className="text-sm text-muted-foreground">{t('projects.loadingProjects')}</p>
                 </div>
               </div>
-              <div className="absolute bottom-4 left-4 flex items-center gap-2 rounded-full border border-white/20 bg-black/60 px-3 py-1.5 text-sm text-white backdrop-blur-sm">
-                <span>{t('projects.landing.watchDemoOnYouTube')}</span>
-                <ExternalLink className="h-3.5 w-3.5" />
+            ) : (
+              <div>
+                <ProjectList onEditProject={handleEditProject} onImportProject={handleImportClick} />
+                <TrashSection />
+              </div>
+            )}
+          </section>
+        </main>
+      </div>
+
+      {/* Edit Project Dialog */}
+      <Dialog open={!!editingProject} onOpenChange={(open) => !open && setEditingProject(null)}>
+        <DialogContent className="max-w-[1200px] w-[95vw] max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="text-2xl">{t('projects.form.editTitle')}</DialogTitle>
+            <DialogDescription>{t('projects.form.editSubtitle')}</DialogDescription>
+          </DialogHeader>
+          {editingProject && (
+            <EditProjectForm
+              onSubmit={handleEditSubmit}
+              onCancel={() => setEditingProject(null)}
+              defaultValues={{
+                name: editingProject.name,
+                description: editingProject.description,
+                width: editingProject.metadata.width,
+                height: editingProject.metadata.height,
+                fps: editingProject.metadata.fps,
+              }}
+              isSubmitting={isSubmitting}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Import Project Dialog */}
+      <Dialog
+        open={importDialogOpen}
+        onOpenChange={(open) => {
+          if (!open) handleCloseImportDialog()
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {importError
+                ? t('projects.import.importFailedTitle')
+                : isImporting
+                  ? t('projects.import.importingTitle')
+                  : t('projects.import.importTitle')}
+            </DialogTitle>
+            {!importError && !isImporting && pendingImportFile && (
+              <DialogDescription>{t('projects.import.selectWhereToExtract')}</DialogDescription>
+            )}
+            {!importError && isImporting && importProgress && (
+              <DialogDescription>
+                {importProgress.stage === 'validating' && t('projects.import.stageValidating')}
+                {importProgress.stage === 'extracting' &&
+                  (importProgress.currentFile
+                    ? t('projects.import.stageExtractingFile', {
+                        file: importProgress.currentFile,
+                      })
+                    : t('projects.import.stageExtracting'))}
+                {importProgress.stage === 'importing_media' &&
+                  (importProgress.currentFile
+                    ? t('projects.import.stageImportingFile', { file: importProgress.currentFile })
+                    : t('projects.import.stageImporting'))}
+                {importProgress.stage === 'linking' && t('projects.import.stageLinking')}
+                {importProgress.stage === 'complete' && t('projects.import.stageComplete')}
+              </DialogDescription>
+            )}
+          </DialogHeader>
+
+          {importError && !pendingImportFile ? (
+            <div className="space-y-4">
+              <p className="text-sm text-destructive">{importError}</p>
+              <Button variant="outline" className="w-full" onClick={handleCloseImportDialog}>
+                {t('common.close')}
+              </Button>
+            </div>
+          ) : isImporting && importProgress ? (
+            <div className="space-y-4">
+              <Progress value={importProgress.percent} className="h-2" />
+              <p className="text-sm text-muted-foreground text-center">
+                {Math.round(importProgress.percent)}%
+              </p>
+            </div>
+          ) : pendingImportFile ? (
+            <div className="space-y-4">
+              <div className="flex items-center gap-3 p-3 bg-muted rounded-lg">
+                <File className="w-8 h-8 text-muted-foreground flex-shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium text-sm truncate">{pendingImportFile.name}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {formatFileSize(pendingImportFile.size)}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm font-medium">{t('projects.import.destinationFolder')}</p>
+                  {!destinationDir && isFileSystemAccessSupported() && (
+                    <p className="text-xs text-muted-foreground">
+                      {t('projects.import.useNewFolderIfNeeded')}
+                    </p>
+                  )}
+                </div>
+                {isFileSystemAccessSupported() ? (
+                  <Button
+                    variant="outline"
+                    className="w-full justify-start gap-2"
+                    onClick={handleSelectDestination}
+                  >
+                    <FolderOpen className="w-4 h-4" />
+                    {destinationName ? (
+                      <span className="truncate">{destinationName}</span>
+                    ) : (
+                      <span className="text-muted-foreground">
+                        {t('projects.import.selectOrCreateFolder')}
+                      </span>
+                    )}
+                  </Button>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    {destinationName || 'Flow-cut storage'}
+                  </p>
+                )}
+
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={useProjectsFolder}
+                    onChange={(e) => setUseProjectsFolder(e.target.checked)}
+                    className="w-4 h-4 rounded border-border accent-primary"
+                  />
+                  <span className="text-sm">
+                    <Trans
+                      i18nKey="projects.import.createInSubfolder"
+                      values={{ folder: PROJECTS_FOLDER_NAME }}
+                      components={{
+                        code: <code className="text-xs bg-muted px-1 py-0.5 rounded" />,
+                      }}
+                    />
+                  </span>
+                </label>
+
+                {importError && <p className="text-xs text-destructive">{importError}</p>}
+                {destinationDir && !importError && (
+                  <div className="p-3 bg-muted/50 rounded-lg border border-border">
+                    <p className="text-xs text-muted-foreground mb-1">
+                      {t('projects.import.mediaWillBeSavedTo')}
+                    </p>
+                    <p className="text-sm font-semibold text-foreground break-all">
+                      {getFullDestinationPath()}
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <DialogFooter className="gap-2 sm:gap-0">
+                <Button variant="outline" onClick={handleCloseImportDialog}>
+                  {t('common.cancel')}
+                </Button>
+                <Button onClick={handleStartImport} disabled={!destinationDir}>
+                  {t('projects.import.startImport')}
+                </Button>
+              </DialogFooter>
+            </div>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      {/* Settings / AI Status Dialog */}
+      <Dialog open={settingsDialogOpen} onOpenChange={setSettingsDialogOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Cpu className="h-5 w-5 text-primary" />
+              Settings & AI Status
+            </DialogTitle>
+            <DialogDescription>
+              Local workspace storage, language, and on-device AI engine status.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            {/* Storage Status */}
+            <div className="rounded-xl border border-border bg-muted/40 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-sm font-medium">
+                  <HardDrive className="h-4 w-4 text-primary" />
+                  <span>Workspace Storage</span>
+                </div>
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-500">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Ready
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {isFileSystemAccessSupported()
+                  ? 'Native folder workspace active'
+                  : `Automatic local storage (${workspaceRoot?.name || 'freecut-workspace'})`}
+              </p>
+              {isFileSystemAccessSupported() && (
+                <div className="pt-1">
+                  <WorkspaceIndicator />
+                </div>
+              )}
+            </div>
+
+            {/* AI Engines Status */}
+            <div className="rounded-xl border border-border bg-muted/40 p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-medium">On-Device AI Acceleration</span>
+                <span className="text-xs text-muted-foreground">
+                  {hasWebGpu ? 'WebGPU + WASM' : 'WASM'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                {QUICK_TOOLS.map((tool) => (
+                  <div
+                    key={tool.id}
+                    className="flex items-center justify-between rounded-lg border border-border bg-background/60 px-2.5 py-2"
+                  >
+                    <span className="font-medium truncate">{tool.label}</span>
+                    <span className="text-emerald-500 shrink-0 ml-1">Ready</span>
+                  </div>
+                ))}
               </div>
             </div>
-          </a>
-        </div>
-      </section>
 
-      {/* FAQ Section */}
-      <section className="border-t border-border bg-card/50 px-6 py-20">
-        <div className="mx-auto max-w-3xl">
-          <div className="mb-10 text-center">
-            <h2 className="mb-4 text-3xl font-bold tracking-tight sm:text-4xl">
-              {t('projects.landing.faqHeading')}
-            </h2>
-            <p className="text-muted-foreground">{t('projects.landing.faqSubheading')}</p>
+            {/* Language */}
+            <div className="flex items-center justify-between rounded-xl border border-border bg-muted/40 p-3">
+              <span className="text-sm font-medium">Language</span>
+              <LanguageSwitcher size="sm" align="end" side="top" />
+            </div>
           </div>
 
-          <Accordion type="single" collapsible className="w-full">
-            {faqItems.map((item, index) => (
-              <AccordionItem key={index} value={`item-${index}`} id={item.id}>
-                <AccordionTrigger className="text-left">{item.question}</AccordionTrigger>
-                <AccordionContent className="text-muted-foreground">{item.answer}</AccordionContent>
-              </AccordionItem>
-            ))}
-          </Accordion>
-        </div>
-      </section>
-
-      {/* CTA Footer Section */}
-      <section className="border-t border-border px-6 py-20">
-        <div className="mx-auto flex max-w-2xl flex-col items-center text-center">
-          <h2 className="mb-4 text-2xl font-bold sm:text-3xl">
-            {t('projects.landing.ctaHeading')}
-          </h2>
-          <p className="mb-8 text-muted-foreground">{t('projects.landing.ctaSubheading')}</p>
-          <div className="flex flex-col items-center gap-4 sm:flex-row">
-            <Button asChild size="lg" className="gap-2 px-8">
-              <Link to="/projects">
-                {t('projects.landing.startEditing')}
-                <ArrowRight className="h-4 w-4" />
-              </Link>
+          <DialogFooter>
+            <Button variant="outline" className="w-full" onClick={() => setSettingsDialogOpen(false)}>
+              {t('common.close', 'Close')}
             </Button>
-
-            <Button asChild variant="outline" size="lg" className="gap-2">
-              <Link to="/docs">
-                <BookOpen className="h-4 w-4" />
-                Docs
-              </Link>
-            </Button>
-
-            <Button asChild variant="outline" size="lg" className="gap-2">
-              <a href={DISCORD_INVITE_URL} target="_blank" rel="noopener noreferrer">
-                <DiscordIcon className="h-4 w-4" />
-                Join Discord
-              </a>
-            </Button>
-
-            <Button asChild variant="outline" size="lg" className="gap-2">
-              <a
-                href="https://github.com/walterlow/freecut"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <Star className="h-4 w-4" />
-                {t('projects.landing.starOnGitHub')}
-                <GitHubStarCount count={githubStarCount} />
-              </a>
-            </Button>
-          </div>
-        </div>
-      </section>
-
-      {/* Footer */}
-      <footer className="border-t border-border px-6 py-8">
-        <div className="mx-auto max-w-5xl text-center text-sm text-muted-foreground">
-          {t('projects.landing.footer', { year: new Date().getFullYear() })}
-        </div>
-      </footer>
-    </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   )
-}
+                }
