@@ -12,11 +12,18 @@ type Status =
 interface Props {
   status: Status
   error?: string | null
+  isBusy?: boolean
   onPickFolder: () => void
   onReconnect: () => void
 }
 
-export function WorkspaceGateSplash({ status, error, onPickFolder, onReconnect }: Props) {
+export function WorkspaceGateSplash({
+  status,
+  error,
+  isBusy = false,
+  onPickFolder,
+  onReconnect,
+}: Props) {
   const { t } = useTranslation()
   return (
     <div className="min-h-screen bg-background flex items-center justify-center px-6">
@@ -65,8 +72,18 @@ export function WorkspaceGateSplash({ status, error, onPickFolder, onReconnect }
               </p>
             </div>
             <div className="flex flex-col items-center justify-center gap-2 sm:flex-row">
-              <Button size="lg" className="gap-2" onClick={onPickFolder}>
-                <FolderOpen className="h-4 w-4" />
+              <Button
+                type="button"
+                size="lg"
+                className="gap-2"
+                disabled={isBusy}
+                onClick={onPickFolder}
+              >
+                {isBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <FolderOpen className="h-4 w-4" />
+                )}
                 {t('projects.workspaceGate.chooseFolder')}
               </Button>
               <Button asChild variant="outline" size="lg" className="gap-2">
@@ -95,12 +112,29 @@ export function WorkspaceGateSplash({ status, error, onPickFolder, onReconnect }
               </p>
             </div>
             <div className="flex items-center justify-center gap-2">
-              <Button variant="outline" size="lg" className="gap-2" onClick={onPickFolder}>
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                className="gap-2"
+                disabled={isBusy}
+                onClick={onPickFolder}
+              >
                 <FolderOpen className="h-4 w-4" />
                 {t('projects.workspaceGate.chooseDifferentFolder')}
               </Button>
-              <Button size="lg" className="gap-2" onClick={onReconnect}>
-                <RefreshCw className="h-4 w-4" />
+              <Button
+                type="button"
+                size="lg"
+                className="gap-2"
+                disabled={isBusy}
+                onClick={onReconnect}
+              >
+                {isBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-4 w-4" />
+                )}
                 {t('projects.workspaceGate.reconnect')}
               </Button>
             </div>
