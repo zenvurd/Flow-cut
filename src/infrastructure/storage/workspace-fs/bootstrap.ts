@@ -32,6 +32,31 @@ export interface WorkspaceMarker {
   migratedFromLegacyAt?: number
 }
 
+async function* iterateDirectoryEntries(
+  dir: FileSystemDirectoryHandle,
+): AsyncGenerator<{ name: string; kind: 'file' | 'directory' }> {
+  if (typeof dir.values === 'function') {
+    for await (const entry of dir.values()) {
+      yield { name: entry.name, kind: entry.kind }
+    }
+    return
+  }
+  if (typeof dir.entries === 'function') {
+    for await (const [, entry] of dir.entries()) {
+      yield { name: entry.name, kind: entry.kind }
+    }
+    return
+  }
+  const iterable = dir as unknown as {
+    [Symbol.asyncIterator]?: () => AsyncIterator<[string, FileSystemHandle]>
+  }
+  if (typeof iterable[Symbol.asyncIterator] === 'function') {
+    for await (const [, entry] of iterable as AsyncIterable<[string, FileSystemHandle]>) {
+      yield { name: entry.name, kind: entry.kind }
+    }
+  }
+}
+
 /**
  * Recursively remove stranded `*.tmp` files.
  *
@@ -53,8 +78,8 @@ async function sweepStrandedTmpFiles(
   async function recurse(dir: FileSystemDirectoryHandle): Promise<void> {
     // Collect entries first because we mutate the dir while iterating.
     const entries: { name: string; kind: 'file' | 'directory' }[] = []
-    for await (const entry of dir.values()) {
-      entries.push({ name: entry.name, kind: entry.kind })
+    for await (const entry of iterateDirectoryEntries(dir)) {
+      entries.push(entry)
     }
     for (const entry of entries) {
       if (entry.kind === 'directory') {
