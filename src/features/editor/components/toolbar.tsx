@@ -213,7 +213,7 @@ export const Toolbar = memo(function Toolbar({
       role="toolbar"
       aria-label={t('toolbar.ariaLabel')}
     >
-      {/* Left: Back + Mobile Orientation Toggle (and Desktop Project Specs) */}
+      {/* Left: Back + Compact Mobile 9:16/16:9 Toggle (and Desktop Project Specs) */}
       <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink-0">
         <Button
           variant="ghost"
@@ -226,10 +226,6 @@ export const Toolbar = memo(function Toolbar({
         >
           <ArrowLeft className="h-4 w-4" />
         </Button>
-
-        <span className="text-xs font-bold tracking-tight text-foreground lg:hidden">
-          Flow Cut
-        </span>
 
         <button
           type="button"
@@ -274,8 +270,8 @@ export const Toolbar = memo(function Toolbar({
         </div>
       </div>
 
-      {/* Center: Mode switcher (landscape on mobile, always on desktop) */}
-      <div className="hidden landscape:flex lg:flex flex-1 items-center justify-center min-w-0">
+      {/* Center: Mode switcher (desktop only) */}
+      <div className="hidden lg:flex flex-1 items-center justify-center min-w-0">
         <WorkspaceSwitcher />
       </div>
 
