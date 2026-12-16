@@ -99,8 +99,8 @@ export const TrackHeader = memo(function TrackHeader({
         >
           <div
             className={`
-              flex flex-col overflow-hidden px-1
-              cursor-grab active:cursor-grabbing relative
+              flex flex-col overflow-hidden px-0.5 lg:px-1
+              cursor-pointer lg:cursor-grab lg:active:cursor-grabbing relative
               ${isSelected ? 'bg-primary/10' : trackDisabled ? 'bg-muted/30 hover:bg-muted/40' : 'hover:bg-secondary/50'}
               ${isActive ? 'border-l-3 border-l-primary' : 'border-l-3 border-l-transparent'}
               ${trackDisabled ? 'text-muted-foreground' : ''}
@@ -110,7 +110,51 @@ export const TrackHeader = memo(function TrackHeader({
             onClick={onSelect}
             onMouseDown={handleDragStart}
           >
-            <div className="flex h-6 shrink-0 items-center gap-0.5 overflow-hidden border-b border-border/60">
+            {/* Compact mobile track badge + single mute/lock toggle (< 1024px) */}
+            <div className="flex lg:hidden h-full w-full flex-col items-center justify-center gap-0.5 overflow-hidden py-0.5">
+              <span className="max-w-full truncate rounded bg-secondary/70 px-1 py-0.5 text-[10px] font-semibold leading-none font-mono">
+                {track.name}
+              </span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-5 w-5 shrink-0 rounded hover:bg-secondary"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  if (track.locked) {
+                    onToggleLock()
+                  } else {
+                    onToggleDisabled()
+                  }
+                }}
+                onMouseDown={(e) => e.stopPropagation()}
+                aria-label={
+                  track.locked
+                    ? t('timeline.trackHeader.unlockTrack')
+                    : trackDisabled
+                      ? t('timeline.trackHeader.enableTrack')
+                      : t('timeline.trackHeader.disableTrack')
+                }
+                data-tooltip={
+                  track.locked
+                    ? t('timeline.trackHeader.unlockTrack')
+                    : trackDisabled
+                      ? t('timeline.trackHeader.enableTrack')
+                      : t('timeline.trackHeader.disableTrack')
+                }
+              >
+                {track.locked ? (
+                  <Lock className="w-3 h-3 text-primary" />
+                ) : trackDisabled ? (
+                  <PowerOff className="w-3 h-3 text-primary" />
+                ) : (
+                  <Power className="w-3 h-3 opacity-70" />
+                )}
+              </Button>
+            </div>
+
+            {/* Desktop track header controls (>= 1024px) */}
+            <div className="hidden lg:flex h-6 shrink-0 items-center gap-0.5 overflow-hidden border-b border-border/60">
               <div className="flex h-5 w-4 shrink-0 items-center justify-center">
                 <GripVertical className="w-3.5 h-3.5 text-muted-foreground" aria-hidden="true" />
               </div>
@@ -249,7 +293,7 @@ export const TrackHeader = memo(function TrackHeader({
               </Button>
             </div>
 
-            <div className="flex min-h-0 flex-1 items-center gap-1.5 overflow-hidden px-1.5">
+            <div className="hidden lg:flex min-h-0 flex-1 items-center gap-1.5 overflow-hidden px-1.5">
               <span className="min-w-0 truncate text-xs font-semibold leading-none font-mono">
                 {track.name}
               </span>
