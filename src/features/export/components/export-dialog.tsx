@@ -118,6 +118,20 @@ function getMobileSafe720pResolution(
   return scaledResolution(projectWidth, projectHeight, 720 / shortSide)
 }
 
+function formatTimecode(frames: number, fps: number): string {
+  const safeFps = fps > 0 ? fps : 30
+  const totalSeconds = Math.max(0, frames / safeFps)
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = Math.floor(totalSeconds % 60)
+  const mm = String(minutes).padStart(2, '0')
+  const ss = String(seconds).padStart(2, '0')
+  if (hours > 0) {
+    return `${String(hours).padStart(2, '0')}:${mm}:${ss}`
+  }
+  return `${mm}:${ss}`
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -863,7 +877,7 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
   return (
     <Dialog open={open} onOpenChange={handleClose} modal>
       <DialogContent
-        className={`overflow-hidden ${
+        className={`gap-3 overflow-hidden overflow-y-hidden p-4 sm:p-6 ${
           view === 'settings'
             ? 'sm:max-w-[900px]'
             : view === 'complete' && isVideoResult
@@ -874,180 +888,236 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
         onPointerDownOutside={(e) => preventClose && e.preventDefault()}
         onEscapeKeyDown={(e) => preventClose && e.preventDefault()}
       >
-        <ExportDialogHeading view={view} />
-
-        {/* Settings View */}
-        {view === 'settings' && (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={isMobileSafe720pActive ? 'default' : 'outline'}
-                  className="h-8 gap-1.5 text-xs"
-                  onClick={applyMobileSafe720pPreset}
-                >
-                  <Smartphone className="h-3.5 w-3.5" />
-                  <span>720p 30fps (Mobile Safe)</span>
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={isNative1080pActive ? 'default' : 'outline'}
-                  className="h-8 text-xs"
-                  onClick={applyFullHd1080pPreset}
-                >
-                  <span>1080p ({projectWidth}×{projectHeight})</span>
-                </Button>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="h-8 gap-1.5 text-xs"
-                  onClick={handleSaveProjectBackup}
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Save Project Backup (.json)</span>
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="h-8 gap-1.5 text-xs"
-                  onClick={() => backupInputRef.current?.click()}
-                >
-                  <Upload className="h-3.5 w-3.5" />
-                  <span>Load Project Backup (.json)</span>
-                </Button>
-                <input
-                  ref={backupInputRef}
-                  type="file"
-                  accept=".json,application/json"
-                  className="hidden"
-                  onChange={(event) => void handleLoadProjectBackup(event)}
-                />
-              </div>
+        {/* Zone 1: Compact Header */}
+        <div
+          className={
+            view === 'settings'
+              ? 'shrink-0 space-y-2 border-b pb-2.5 pr-8'
+              : 'shrink-0 pr-8'
+          }
+        >
+          <ExportDialogHeading view={view} />
+          {view === 'settings' && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] leading-none">
+              <span className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-border bg-muted/50 px-2 py-1 font-mono tabular-nums text-muted-foreground">
+                <span className="font-sans font-medium text-foreground">In</span>
+                <span>{formatTimecode(exportRange.start, fps)}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-border bg-muted/50 px-2 py-1 font-mono tabular-nums text-muted-foreground">
+                <span className="font-sans font-medium text-foreground">Out</span>
+                <span>{formatTimecode(exportRange.end, fps)}</span>
+              </span>
+              <span className="inline-flex items-center gap-1 whitespace-nowrap rounded border border-border bg-muted/50 px-2 py-1 font-mono tabular-nums text-muted-foreground">
+                <span className="font-sans font-medium text-foreground">Duration</span>
+                <span>{formatTimecode(exportRange.duration, fps)}</span>
+              </span>
             </div>
+          )}
+        </div>
 
-            <ExportSettingsView
-              sequencePicker={{
-                options: sequenceOptions,
-                selectedId: selectedSequenceId,
-                onSelect: handleSelectSequence,
-              }}
-              modeToggle={{ mode: exportMode, onChange: setExportMode }}
-              rangeSummary={{
-                range: exportRange,
-                fps,
-                hasInOutPoints,
-                renderWholeProject,
-                onRenderWholeProjectChange: setRenderWholeProject,
-              }}
-              preflight={preflight}
-              video={{
-                presets: {
-                  presets: EXPORT_PRESETS,
-                  activePresetId,
-                  onApplyPreset: applyPreset,
-                },
-                alerts: {
-                  isCheckingSupport: isCheckingVideoSupport,
-                  supportError: videoSupportError,
-                  hasSupportedPath: hasSupportedVideoPath,
-                  width: settings.resolution.width,
-                  height: settings.resolution.height,
-                },
-                format: {
+        {/* Zone 2: Scrollable Body */}
+        <div className="flex-1 overflow-y-auto min-h-0 pr-1 space-y-3 overscroll-contain">
+          {view === 'settings' && (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={isMobileSafe720pActive ? 'default' : 'outline'}
+                    className="h-8 gap-1.5 text-xs"
+                    onClick={applyMobileSafe720pPreset}
+                  >
+                    <Smartphone className="h-3.5 w-3.5" />
+                    <span>720p 30fps (Mobile Safe)</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={isNative1080pActive ? 'default' : 'outline'}
+                    className="h-8 text-xs"
+                    onClick={applyFullHd1080pPreset}
+                  >
+                    <span>
+                      1080p ({projectWidth}×{projectHeight})
+                    </span>
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 gap-1.5 text-xs"
+                    onClick={handleSaveProjectBackup}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Save Project Backup (.json)</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-8 gap-1.5 text-xs"
+                    onClick={() => backupInputRef.current?.click()}
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>Load Project Backup (.json)</span>
+                  </Button>
+                  <input
+                    ref={backupInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={(event) => void handleLoadProjectBackup(event)}
+                  />
+                </div>
+              </div>
+
+              <ExportSettingsView
+                sequencePicker={{
+                  options: sequenceOptions,
+                  selectedId: selectedSequenceId,
+                  onSelect: handleSelectSequence,
+                }}
+                modeToggle={{ mode: exportMode, onChange: setExportMode }}
+                rangeSummary={{
+                  range: exportRange,
+                  fps,
+                  hasInOutPoints,
+                  renderWholeProject,
+                  onRenderWholeProjectChange: setRenderWholeProject,
+                }}
+                preflight={preflight}
+                video={{
+                  presets: {
+                    presets: EXPORT_PRESETS,
+                    activePresetId,
+                    onApplyPreset: applyPreset,
+                  },
+                  alerts: {
+                    isCheckingSupport: isCheckingVideoSupport,
+                    supportError: videoSupportError,
+                    hasSupportedPath: hasSupportedVideoPath,
+                    width: settings.resolution.width,
+                    height: settings.resolution.height,
+                  },
+                  format: {
+                    settings,
+                    setSettings,
+                    container: videoContainer,
+                    setContainer: setVideoContainer,
+                    containerOptions: videoContainerOptions,
+                    codecOptions,
+                    resolutionOptions,
+                    projectWidth,
+                    projectHeight,
+                  },
+                  rateControl: {
+                    settings,
+                    setSettings,
+                    resolvedVideoBitrate,
+                    sourceVideo,
+                  },
+                  smartCopy: {
+                    settings,
+                    setSettings,
+                    assessment: smartCopyAssessment,
+                    willRun: smartCopyWillRun,
+                    resolvedVideoBitrate,
+                    estimatedFileSizeBytes,
+                    sourceVideo,
+                  },
+                  subtitles: {
+                    mode: effectiveSubtitleMode,
+                    onModeChange: setSubtitleMode,
+                    modeOptions: subtitleModeOptions,
+                    hasTranscriptSubtitles,
+                  },
+                }}
+                audio={{
                   settings,
                   setSettings,
-                  container: videoContainer,
-                  setContainer: setVideoContainer,
-                  containerOptions: videoContainerOptions,
-                  codecOptions,
-                  resolutionOptions,
-                  projectWidth,
-                  projectHeight,
-                },
-                rateControl: {
-                  settings,
-                  setSettings,
-                  resolvedVideoBitrate,
-                  sourceVideo,
-                },
-                smartCopy: {
-                  settings,
-                  setSettings,
-                  assessment: smartCopyAssessment,
-                  willRun: smartCopyWillRun,
-                  resolvedVideoBitrate,
-                  estimatedFileSizeBytes,
-                  sourceVideo,
-                },
-                subtitles: {
-                  mode: effectiveSubtitleMode,
-                  onModeChange: setSubtitleMode,
-                  modeOptions: subtitleModeOptions,
-                  hasTranscriptSubtitles,
-                },
-              }}
-              audio={{
-                settings,
-                setSettings,
-                container: audioContainer,
-                setContainer: setAudioContainer,
-              }}
-              footer={{
-                mode: exportMode,
-                actionsDisabled: exportActionsDisabled,
-                onClose: handleClose,
-                onExport: handleStartExport,
-                onAddCurrentRange: handleAddCurrentRange,
-                onAddMarkerSegments: handleAddMarkerSegments,
-                onSplitChunks: handleSplitChunks,
-              }}
+                  container: audioContainer,
+                  setContainer: setAudioContainer,
+                }}
+                footer={{
+                  mode: exportMode,
+                  actionsDisabled: exportActionsDisabled,
+                  onClose: handleClose,
+                  onExport: handleStartExport,
+                  onAddCurrentRange: handleAddCurrentRange,
+                  onAddMarkerSegments: handleAddMarkerSegments,
+                  onSplitChunks: handleSplitChunks,
+                }}
+              />
+            </>
+          )}
+
+          {/* Progress View */}
+          {view === 'progress' && (
+            <ExportProgressView
+              progress={progress}
+              progressMessage={progressMessage}
+              renderedFrames={renderedFrames}
+              totalFrames={totalFrames}
+              status={status}
+              elapsedSeconds={elapsedSeconds}
+              onCancel={cancelExport}
             />
+          )}
+
+          {/* Complete View */}
+          {view === 'complete' && (
+            <ExportCompleteView
+              mode={exportMode}
+              previewUrl={previewUrl}
+              isVideoResult={isVideoResult}
+              fileSize={fileSize}
+              elapsedSeconds={elapsedSeconds}
+              onClose={handleClose}
+              onDownload={downloadVideo}
+            />
+          )}
+
+          {/* Error View */}
+          {view === 'error' && (
+            <ExportNoticeView variant="error" message={error} onClose={handleClose} />
+          )}
+
+          {/* Cancelled View */}
+          {view === 'cancelled' && (
+            <ExportNoticeView variant="cancelled" message={null} onClose={handleClose} />
+          )}
+        </div>
+
+        {/* Zone 3: Sticky Footer */}
+        {view === 'settings' && (
+          <div className="shrink-0 pt-3 border-t bg-background flex flex-wrap items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleClose}
+              className="flex-1 sm:flex-none"
+            >
+              {t('common.cancel', { defaultValue: 'Cancel' })}
+            </Button>
+            <Button
+              type="button"
+              disabled={exportActionsDisabled}
+              onClick={() => void handleStartExport()}
+              className="flex-1 sm:flex-none gap-1.5"
+            >
+              <Download className="h-4 w-4" />
+              <span>
+                {exportMode === 'audio'
+                  ? t('export.actions.exportAudio', { defaultValue: 'Export Audio' })
+                  : t('export.actions.exportVideo', { defaultValue: 'Export / Render' })}
+              </span>
+            </Button>
           </div>
-        )}
-
-        {/* Progress View */}
-        {view === 'progress' && (
-          <ExportProgressView
-            progress={progress}
-            progressMessage={progressMessage}
-            renderedFrames={renderedFrames}
-            totalFrames={totalFrames}
-            status={status}
-            elapsedSeconds={elapsedSeconds}
-            onCancel={cancelExport}
-          />
-        )}
-
-        {/* Complete View */}
-        {view === 'complete' && (
-          <ExportCompleteView
-            mode={exportMode}
-            previewUrl={previewUrl}
-            isVideoResult={isVideoResult}
-            fileSize={fileSize}
-            elapsedSeconds={elapsedSeconds}
-            onClose={handleClose}
-            onDownload={downloadVideo}
-          />
-        )}
-
-        {/* Error View */}
-        {view === 'error' && (
-          <ExportNoticeView variant="error" message={error} onClose={handleClose} />
-        )}
-
-        {/* Cancelled View */}
-        {view === 'cancelled' && (
-          <ExportNoticeView variant="cancelled" message={null} onClose={handleClose} />
         )}
       </DialogContent>
     </Dialog>
   )
-        }
+}
