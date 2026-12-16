@@ -1,7 +1,10 @@
 import type {
+  AnimateKeyframesOptions,
+  ApplyCutTransitionOptions,
   ApplyEffectToClipsOptions,
   BatchAddCaptionsOptions,
   BatchArrangeMediaOptions,
+  BeatSyncOverlaysOptions,
 } from '../utils/ai-director-macros'
 
 export type AiDirectorProvider = 'local' | 'gemini' | 'openai' | 'groq' | 'openrouter'
@@ -19,6 +22,9 @@ export type AiDirectorCommand =
   | ({ action: 'batchArrangeMedia' } & BatchArrangeMediaOptions)
   | ({ action: 'applyEffectToClips' } & ApplyEffectToClipsOptions)
   | ({ action: 'batchAddCaptions' } & BatchAddCaptionsOptions)
+  | ({ action: 'animateKeyframes' } & AnimateKeyframesOptions)
+  | ({ action: 'applyCutTransition' } & ApplyCutTransitionOptions)
+  | ({ action: 'beatSyncOverlays' } & BeatSyncOverlaysOptions)
 
 const STORAGE_KEY = 'freecut.ai-director.settings.v1'
 export const DEFAULT_AI_DIRECTOR_SETTINGS: AiDirectorSettings = {
@@ -83,8 +89,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function hasExactKeys(value: Record<string, unknown>, keys: string[]): boolean {
-  return Object.keys(value).length === keys.length && keys.every((key) => key in value)
+function hasAllowedKeys(
+  value: Record<string, unknown>,
+  requiredKeys: string[],
+  optionalKeys: string[] = [],
+): boolean {
+  const allowed = new Set([...requiredKeys, ...optionalKeys])
+  const keys = Object.keys(value)
+  return (
+    requiredKeys.every((key) => key in value) &&
+    keys.every((key) => allowed.has(key))
+  )
 }
 
 function isFiniteInRange(value: unknown, min: number, max: number): value is number {
@@ -95,20 +110,113 @@ function isCaptionStyle(value: unknown): value is BatchAddCaptionsOptions['style
   return value === 'clean' || value === 'bold' || value === 'cinematic'
 }
 
+function stripMarkdownFences(raw: string): string {
+  const fenceOpen = new RegExp('\\x60{3}(?:json)?\\s*', 'gi')
+  const fenceClose = new RegExp('\\x60{3}', 'g')
+  return raw.replace(fenceOpen, '').replace(fenceClose, '').trim()
+}
+
+function extractFirstJsonObject(content: string): Record<string, unknown> {
+  const cleaned = stripMarkdownFences(content)
+  if (!cleaned) {
+    throw new Error('The model returned an empty response.')
+  }
+
+  if (cleaned.startsWith('{') && cleaned.endsWith('}')) {
+    try {
+      const direct: unknown = JSON.parse(cleaned)
+      if (isRecord(direct)) return direct
+    } catch {
+      // Fall through to balanced-brace extraction for noisy wrapper text.
+    }
+  }
+
+  for (let start = 0; start < cleaned.length; start += 1) {
+    if (cleaned[start] !== '{') continue
+
+    let depth = 0
+    let inString = false
+    let escaped = false
+
+    for (let end = start; end < cleaned.length; end += 1) {
+      const ch = cleaned[end]!
+      if (inString) {
+        if (escaped) {
+          escaped = false
+        } else if (ch === '\\') {
+          escaped = true
+        } else if (ch === '"') {
+          inString = false
+        }
+        continue
+      }
+
+      if (ch === '"') {
+        inString = true
+      } else if (ch === '{') {
+        depth += 1
+      } else if (ch === '}') {
+        depth -= 1
+        if (depth === 0) {
+          const candidateSlice = cleaned.slice(start, end + 1)
+          try {
+            const parsed: unknown = JSON.parse(candidateSlice)
+            if (isRecord(parsed)) {
+              return parsed
+            }
+          } catch {
+            // Continue scanning in case an earlier brace block was prose.
+          }
+          break
+        }
+      }
+    }
+  }
+
+  throw new Error('The model response must contain a valid JSON command object.')
+}
+
+function normalizeAnimationTarget(
+  value: unknown,
+): AnimateKeyframesOptions['target'] | null {
+  if (value === 'overlay' || value === 'selected') return value
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 1000) {
+    return value
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const parsedIndex = Number(value.trim())
+    if (Number.isInteger(parsedIndex) && parsedIndex >= 0 && parsedIndex <= 1000) {
+      return parsedIndex
+    }
+  }
+  return null
+}
+
 export function parseAiDirectorCommand(content: string): AiDirectorCommand {
-  const parsed: unknown = JSON.parse(content)
-  if (!isRecord(parsed) || typeof parsed.action !== 'string') {
-    throw new Error('The model response must be a JSON command object.')
+  const parsed = extractFirstJsonObject(content)
+  if (typeof parsed.action !== 'string') {
+    throw new Error('The model response must be a JSON command object with an action.')
   }
 
   if (parsed.action === 'batchArrangeMedia') {
-    const keys = ['action', 'clipDurationSec', 'transitionType', 'zoomEffect', 'shakeEffect']
+    const requiredKeys = [
+      'action',
+      'clipDurationSec',
+      'transitionType',
+      'zoomEffect',
+      'shakeEffect',
+    ]
+    const zoomModeValid =
+      parsed.zoomMode === undefined ||
+      parsed.zoomMode === 'pulse' ||
+      parsed.zoomMode === 'alternating'
     if (
-      !hasExactKeys(parsed, keys) ||
+      !hasAllowedKeys(parsed, requiredKeys, ['zoomMode']) ||
       !isFiniteInRange(parsed.clipDurationSec, 0.1, 600) ||
       (parsed.transitionType !== 'none' && parsed.transitionType !== 'crossfade') ||
       typeof parsed.zoomEffect !== 'boolean' ||
-      typeof parsed.shakeEffect !== 'boolean'
+      typeof parsed.shakeEffect !== 'boolean' ||
+      !zoomModeValid
     ) {
       throw new Error('Invalid batchArrangeMedia command.')
     }
@@ -118,6 +226,9 @@ export function parseAiDirectorCommand(content: string): AiDirectorCommand {
       transitionType: parsed.transitionType,
       zoomEffect: parsed.zoomEffect,
       shakeEffect: parsed.shakeEffect,
+      ...(parsed.zoomMode !== undefined
+        ? { zoomMode: parsed.zoomMode as 'pulse' | 'alternating' }
+        : {}),
     }
   }
 
@@ -127,7 +238,7 @@ export function parseAiDirectorCommand(content: string): AiDirectorCommand {
       ? parsed.clipIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
       : []
     if (
-      !hasExactKeys(parsed, keys) ||
+      !hasAllowedKeys(parsed, keys) ||
       !Array.isArray(parsed.clipIds) ||
       parsed.clipIds.length === 0 ||
       parsed.clipIds.length > 200 ||
@@ -153,7 +264,7 @@ export function parseAiDirectorCommand(content: string): AiDirectorCommand {
         )
       : []
     if (
-      !hasExactKeys(parsed, keys) ||
+      !hasAllowedKeys(parsed, keys) ||
       !Array.isArray(parsed.lines) ||
       parsed.lines.length < 1 ||
       parsed.lines.length > 100 ||
@@ -166,6 +277,91 @@ export function parseAiDirectorCommand(content: string): AiDirectorCommand {
       action: 'batchAddCaptions',
       lines,
       stylePreset: parsed.stylePreset,
+    }
+  }
+
+  if (parsed.action === 'animateKeyframes') {
+    const keys = ['action', 'target', 'property', 'startSec', 'endSec', 'from', 'to']
+    const target = normalizeAnimationTarget(parsed.target)
+    const propertyValid =
+      parsed.property === 'opacity' ||
+      parsed.property === 'scale' ||
+      parsed.property === 'x' ||
+      parsed.property === 'y'
+    if (
+      !hasAllowedKeys(parsed, keys) ||
+      target === null ||
+      !propertyValid ||
+      !isFiniteInRange(parsed.startSec, 0, 36000) ||
+      !isFiniteInRange(parsed.endSec, parsed.startSec, 36000)
+    ) {
+      throw new Error('Invalid animateKeyframes command.')
+    }
+    const property = parsed.property as AnimateKeyframesOptions['property']
+    const [minVal, maxVal] =
+      property === 'opacity'
+        ? [0, 100]
+        : property === 'scale'
+          ? [0.01, 20]
+          : [-10000, 10000]
+    if (!isFiniteInRange(parsed.from, minVal, maxVal) || !isFiniteInRange(parsed.to, minVal, maxVal)) {
+      throw new Error('Invalid animateKeyframes value range.')
+    }
+    return {
+      action: 'animateKeyframes',
+      target,
+      property,
+      startSec: parsed.startSec,
+      endSec: parsed.endSec,
+      from: parsed.from,
+      to: parsed.to,
+    }
+  }
+
+  if (parsed.action === 'applyCutTransition') {
+    const effectValid =
+      parsed.effectType === 'crossfade' ||
+      parsed.effectType === 'flash' ||
+      parsed.effectType === 'zoom-punch'
+    const durationValid =
+      parsed.durationSec === undefined || isFiniteInRange(parsed.durationSec, 0.05, 5)
+    if (
+      !hasAllowedKeys(parsed, ['action', 'effectType'], ['durationSec']) ||
+      !effectValid ||
+      !durationValid
+    ) {
+      throw new Error('Invalid applyCutTransition command.')
+    }
+    return {
+      action: 'applyCutTransition',
+      effectType: parsed.effectType as ApplyCutTransitionOptions['effectType'],
+      durationSec: typeof parsed.durationSec === 'number' ? parsed.durationSec : 0.4,
+    }
+  }
+
+  if (parsed.action === 'beatSyncOverlays') {
+    const minBeatValid =
+      parsed.minBeatIntervalSec === undefined ||
+      isFiniteInRange(parsed.minBeatIntervalSec, 0.1, 10)
+    const maxBeatsValid =
+      parsed.maxBeats === undefined ||
+      (typeof parsed.maxBeats === 'number' &&
+        Number.isInteger(parsed.maxBeats) &&
+        parsed.maxBeats >= 1 &&
+        parsed.maxBeats <= 100)
+    if (
+      !hasAllowedKeys(parsed, ['action'], ['minBeatIntervalSec', 'maxBeats']) ||
+      !minBeatValid ||
+      !maxBeatsValid
+    ) {
+      throw new Error('Invalid beatSyncOverlays command.')
+    }
+    return {
+      action: 'beatSyncOverlays',
+      ...(typeof parsed.minBeatIntervalSec === 'number'
+        ? { minBeatIntervalSec: parsed.minBeatIntervalSec }
+        : {}),
+      ...(typeof parsed.maxBeats === 'number' ? { maxBeats: parsed.maxBeats } : {}),
     }
   }
 
@@ -274,4 +470,4 @@ export async function requestAiDirectorCommand(
           userPrompt,
         )
   return parseAiDirectorCommand(content)
-}
+    }
