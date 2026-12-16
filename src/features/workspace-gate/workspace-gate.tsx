@@ -2,21 +2,16 @@
  * WorkspaceGate
  *
  * Wraps the router and, when the current URL is a storage-dependent route
- * (`/projects*` or `/editor*`), blocks it until the user has picked a
+ * (`/`, `/projects*`, or `/editor*`), blocks it until the user has picked a
  * workspace folder and granted read/write permission:
  *
- *   1. If `window.showDirectoryPicker` is unavailable (e.g. Android WebView /
+ *   1. If `isFileSystemAccessSupported()` is `false` (e.g. Android WebView /
  *      Capacitor / non-Chromium browsers), automatically resolve OPFS or the
  *      IndexedDB-backed virtual workspace root.
  *   2. Check handles-db for a saved workspace handle
  *   3. If missing → show splash prompting user to pick a folder
  *   4. If present → queryPermission; if granted, set the active root and
  *      render the children. If revoked, show a Reconnect splash.
- *
- * The landing page (`/`) is not a storage-dependent route — it renders
- * without waiting for the gate, so users see no splash flash on first
- * visit. Navigating into a protected route after the handle is initialized
- * falls through to the "ready" path without additional UI.
  *
  * Also listens for permission-lost signals from fs-primitives and flips
  * back to the Reconnect state mid-session.
@@ -47,11 +42,11 @@ import { usePathname } from './use-pathname'
  * waiting on storage initialization.
  */
 function isStorageProtectedPath(pathname: string): boolean {
-  return pathname.startsWith('/projects') || pathname.startsWith('/editor')
+  return pathname === '/' || pathname.startsWith('/projects') || pathname.startsWith('/editor')
 }
 
 function hasNativeDirectoryPicker(): boolean {
-  return typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function'
+  return isFileSystemAccessSupported()
 }
 
 const logger = createLogger('WorkspaceGate')
@@ -92,8 +87,8 @@ export function WorkspaceGate({ children }: { children: React.ReactNode }) {
   }, [])
 
   // Initial load: check if we have a saved handle, check its permission.
-  // Skipped on routes that never touch storage (landing page) so first paint
-  // doesn't wait on IndexedDB; the effect re-runs when a protected route mounts.
+  // Skipped on routes that never touch storage so non-storage pages don't
+  // wait on IndexedDB; the effect re-runs when a protected route mounts.
   useEffect(() => {
     if (!needsWorkspace) return
     let cancelled = false
