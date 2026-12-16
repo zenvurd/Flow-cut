@@ -1,7 +1,29 @@
 import { useEffect, useState, useRef, useCallback, memo, lazy, Suspense } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { Captions, Film, SlidersHorizontal, Sparkles, Type, X } from 'lucide-react'
+import {
+  Blend,
+  Captions,
+  ChevronLeft,
+  Copy,
+  Crop,
+  Film,
+  Mic,
+  Monitor,
+  Palette,
+  Plus,
+  Scissors,
+  SlidersHorizontal,
+  Smartphone,
+  Sparkles,
+  Square,
+  Sticker,
+  Trash2,
+  Type,
+  Volume2,
+  WandSparkles,
+  X,
+} from 'lucide-react'
 import { createLogger, createOperationId } from '@/shared/logging/logger'
 import { i18n } from '@/i18n'
 import type { ImperativePanelHandle } from 'react-resizable-panels'
@@ -33,20 +55,22 @@ import {
   useTransitionBreakageNotifications,
 } from '@/features/editor/deps/timeline-hooks'
 import { initTransitionChainSubscription } from '@/features/editor/deps/timeline-subscriptions'
+import * as timelineStoreModule from '@/features/editor/deps/timeline-store'
 import {
-  loadTimeline,
-  saveTimeline,
-  toggleSnap,
-  useTimelineSettingsStore,
-} from '@/features/editor/deps/timeline-store'
+  createOverlayLayerTrack,
+  createTextTemplateItem,
+  getDefaultGeneratedLayerDurationInFrames,
+} from '@/features/editor/deps/timeline-utils'
 import { importBundleExportDialog } from '@/features/editor/deps/project-bundle'
 import { useMediaLibraryStore } from '@/features/editor/deps/media-library'
 import { useSettingsStore } from '@/features/editor/deps/settings'
 import { useMaskEditorStore } from '@/features/editor/deps/preview'
 import { usePlaybackStore } from '@/shared/state/playback'
 import { useEditorStore } from '@/shared/state/editor'
+import { useSelectionStore } from '@/shared/state/selection'
 import { clearPreviewAudioCache } from '@/features/editor/deps/composition-runtime'
 import { useProjectStore } from '@/features/editor/deps/projects'
+import { DEFAULT_PROJECT_HEIGHT, DEFAULT_PROJECT_WIDTH } from '@/shared/projects/defaults'
 import {
   importExportDialog,
   importExportsDialog,
@@ -71,6 +95,17 @@ import {
   useSubtitleScanProgressStore,
 } from '@/features/editor/deps/media-library'
 import { IoDragReadout } from '@/shared/timeline/io-range'
+import type { TextItem } from '@/types/timeline'
+
+const {
+  loadTimeline,
+  saveTimeline,
+  toggleSnap,
+  useTimelineSettingsStore,
+  useItemsStore,
+  addItemOnNewTrack,
+} = timelineStoreModule
+
 const logger = createLogger('Editor')
 const LazyTimeline = lazy(() => importTimeline().then(({ Timeline }) => ({ default: Timeline })))
 const LazyColorGradingDock = lazy(() =>
@@ -83,19 +118,44 @@ const LazyColorTimelineNavigator = lazy(() =>
 )
 const EDITOR_PROJECT_ROUTE_ID = '/editor/$projectId'
 
-type MobilePortraitTool = 'media' | 'text' | 'properties' | 'ai' | 'transcript'
-type MobileLandscapePanel = 'media' | 'properties' | 'ai'
+type MobileSectionId =
+  | 'media'
+  | 'edit'
+  | 'audio'
+  | 'text'
+  | 'captions'
+  | 'effects'
+  | 'ai'
+  | 'canvas'
 
-const PORTRAIT_DOCK_ITEMS: ReadonlyArray<{
-  id: MobilePortraitTool
+type MobileDrawerState =
+  | { kind: 'media'; title: string }
+  | { kind: 'properties'; title: string }
+  | { kind: 'color'; title: string }
+
+type MediaSidebarTabId =
+  | 'media'
+  | 'text'
+  | 'shapes'
+  | 'effects'
+  | 'transitions'
+  | 'lottie'
+  | 'transcript'
+  | 'ai'
+
+const MOBILE_DOCK_SECTIONS: ReadonlyArray<{
+  id: MobileSectionId
   label: string
   icon: typeof Film
 }> = [
   { id: 'media', label: 'Media', icon: Film },
+  { id: 'edit', label: 'Edit', icon: Scissors },
+  { id: 'audio', label: 'Audio', icon: Volume2 },
   { id: 'text', label: 'Text', icon: Type },
-  { id: 'properties', label: 'Properties', icon: SlidersHorizontal },
-  { id: 'ai', label: 'AI / Voice', icon: Sparkles },
-  { id: 'transcript', label: 'Captions', icon: Captions },
+  { id: 'captions', label: 'Captions', icon: Captions },
+  { id: 'effects', label: 'Effects', icon: Sparkles },
+  { id: 'ai', label: 'AI Tools', icon: WandSparkles },
+  { id: 'canvas', label: 'Canvas', icon: Square },
 ]
 
 function useViewportSize() {
@@ -461,110 +521,304 @@ export const LoadedEditor = memo(function LoadedEditor({
   const viewport = useViewportSize()
   const isMobileViewport = viewport.width < 1024
   const isPortraitViewport = viewport.height >= viewport.width
-  const [mobilePortraitTool, setMobilePortraitTool] = useState<MobilePortraitTool | null>(null)
-  const [mobileLandscapePanel, setMobileLandscapePanel] = useState<MobileLandscapePanel | null>(
-    'media',
-  )
+  const [activeMobileSection, setActiveMobileSection] = useState<MobileSectionId | null>(null)
+  const [mobileDrawer, setMobileDrawer] = useState<MobileDrawerState | null>(null)
   const prevLeftSidebarOpenRef = useRef(leftSidebarOpen)
   const prevRightSidebarOpenRef = useRef(rightSidebarOpen)
 
   // Guard against concurrent saves (e.g., spamming Ctrl+S)
   const isSavingRef = useRef(false)
 
-  const openMediaToolOnMobile = useCallback((tab: 'media' | 'text' | 'ai' | 'transcript') => {
+  const openMobileMediaDrawer = useCallback((tab: MediaSidebarTabId, title: string) => {
     const editorState = useEditorStore.getState()
     editorState.setActiveTab(tab)
     if (!editorState.leftSidebarOpen) {
       editorState.toggleLeftSidebar()
     }
+    setMobileDrawer({ kind: 'media', title })
   }, [])
 
-  const openPropertiesOnMobile = useCallback(() => {
+  const openMobilePropertiesDrawer = useCallback((title: string) => {
     const editorState = useEditorStore.getState()
     if (!editorState.rightSidebarOpen) {
       editorState.toggleRightSidebar()
     }
+    setMobileDrawer({ kind: 'properties', title })
   }, [])
 
-  const handleSelectPortraitTool = useCallback(
-    (tool: MobilePortraitTool) => {
-      if (mobilePortraitTool === tool) {
-        setMobilePortraitTool(null)
-        return
-      }
-      if (tool === 'properties') {
-        openPropertiesOnMobile()
-      } else {
-        openMediaToolOnMobile(tool)
-      }
-      setMobilePortraitTool(tool)
-    },
-    [mobilePortraitTool, openMediaToolOnMobile, openPropertiesOnMobile],
-  )
+  const openMobileColorDrawer = useCallback((title: string) => {
+    setMobileDrawer({ kind: 'color', title })
+  }, [])
 
-  const handleSelectLandscapePanel = useCallback(
-    (panel: MobileLandscapePanel) => {
-      if (panel === 'properties') {
-        openPropertiesOnMobile()
-      } else {
-        openMediaToolOnMobile(panel)
-      }
-      setMobileLandscapePanel(panel)
-    },
-    [openMediaToolOnMobile, openPropertiesOnMobile],
-  )
+  const handleSelectMobileSection = useCallback((sectionId: MobileSectionId) => {
+    setActiveMobileSection((prev) => (prev === sectionId ? null : sectionId))
+  }, [])
 
-  // Ensure mounted mobile landscape panel has its underlying sidebar store open
+  // Keep sidebars closed by default when entering mobile viewport without a drawer open
   useEffect(() => {
-    if (!isMobileViewport || isPortraitViewport) return
-    if (mobileLandscapePanel === 'properties') {
-      openPropertiesOnMobile()
-    } else if (mobileLandscapePanel === 'media' || mobileLandscapePanel === 'ai') {
-      openMediaToolOnMobile(mobileLandscapePanel)
+    if (!isMobileViewport || mobileDrawer !== null) return
+    const editorState = useEditorStore.getState()
+    if (editorState.leftSidebarOpen) {
+      editorState.toggleLeftSidebar()
     }
-  }, [
-    isMobileViewport,
-    isPortraitViewport,
-    mobileLandscapePanel,
-    openMediaToolOnMobile,
-    openPropertiesOnMobile,
-  ])
+    if (editorState.rightSidebarOpen) {
+      editorState.toggleRightSidebar()
+    }
+  }, [isMobileViewport, mobileDrawer])
 
-  // If user collapses sidebar via internal chevron while open on mobile, mirror to mobile state
+  // If user collapses sidebar via internal chevron while open on mobile, close drawer
   useEffect(() => {
     const wasLeftOpen = prevLeftSidebarOpenRef.current
     const wasRightOpen = prevRightSidebarOpenRef.current
     prevLeftSidebarOpenRef.current = leftSidebarOpen
     prevRightSidebarOpenRef.current = rightSidebarOpen
 
-    if (!isMobileViewport) return
+    if (!isMobileViewport || !mobileDrawer) return
 
-    if (wasLeftOpen && !leftSidebarOpen) {
-      if (isPortraitViewport && mobilePortraitTool && mobilePortraitTool !== 'properties') {
-        setMobilePortraitTool(null)
-      } else if (
-        !isPortraitViewport &&
-        (mobileLandscapePanel === 'media' || mobileLandscapePanel === 'ai')
-      ) {
-        setMobileLandscapePanel(null)
-      }
+    if (wasLeftOpen && !leftSidebarOpen && mobileDrawer.kind === 'media') {
+      setMobileDrawer(null)
     }
 
-    if (wasRightOpen && !rightSidebarOpen) {
-      if (isPortraitViewport && mobilePortraitTool === 'properties') {
-        setMobilePortraitTool(null)
-      } else if (!isPortraitViewport && mobileLandscapePanel === 'properties') {
-        setMobileLandscapePanel(null)
+    if (wasRightOpen && !rightSidebarOpen && mobileDrawer.kind === 'properties') {
+      setMobileDrawer(null)
+    }
+  }, [isMobileViewport, leftSidebarOpen, rightSidebarOpen, mobileDrawer])
+
+  // Mobile sub-tool handlers
+  const handleMobileSplit = useCallback(() => {
+    const { selectedItemIds } = useSelectionStore.getState()
+    const { items } = useItemsStore.getState()
+    const currentFrame = usePlaybackStore.getState().currentFrame
+
+    const spanningSelected = items.filter(
+      (item) =>
+        selectedItemIds.includes(item.id) &&
+        item.from < currentFrame &&
+        item.from + item.durationInFrames > currentFrame,
+    )
+    const targets =
+      spanningSelected.length > 0
+        ? spanningSelected
+        : items.filter(
+            (item) => item.from < currentFrame && item.from + item.durationInFrames > currentFrame,
+          )
+
+    if (targets.length === 0) {
+      toast.info('Move playhead inside a clip to split')
+      return
+    }
+
+    const storeModuleRecord = timelineStoreModule as unknown as Record<string, unknown>
+    const itemsStoreRecord = useItemsStore.getState() as unknown as Record<string, unknown>
+    const splitFn =
+      typeof storeModuleRecord.splitItem === 'function'
+        ? (storeModuleRecord.splitItem as (id: string, frame: number) => void)
+        : typeof itemsStoreRecord.splitItem === 'function'
+          ? (itemsStoreRecord.splitItem as (id: string, frame: number) => void)
+          : null
+
+    if (splitFn) {
+      for (const target of targets) {
+        splitFn(target.id, currentFrame)
+      }
+      return
+    }
+
+    toast.info('Select a clip at the playhead to split')
+  }, [])
+
+  const handleMobileDelete = useCallback(() => {
+    const { selectedItemIds, selectItems } = useSelectionStore.getState()
+    if (selectedItemIds.length === 0) {
+      toast.info('Select a clip to delete')
+      return
+    }
+
+    const storeModuleRecord = timelineStoreModule as unknown as Record<string, unknown>
+    const itemsStoreRecord = useItemsStore.getState() as unknown as Record<string, unknown>
+    const removeFn =
+      typeof storeModuleRecord.removeItems === 'function'
+        ? (storeModuleRecord.removeItems as (ids: string[]) => void)
+        : typeof storeModuleRecord.deleteItems === 'function'
+          ? (storeModuleRecord.deleteItems as (ids: string[]) => void)
+          : typeof itemsStoreRecord.removeItems === 'function'
+            ? (itemsStoreRecord.removeItems as (ids: string[]) => void)
+            : typeof itemsStoreRecord.deleteItems === 'function'
+              ? (itemsStoreRecord.deleteItems as (ids: string[]) => void)
+              : null
+
+    if (removeFn) {
+      removeFn(selectedItemIds)
+      selectItems([])
+      return
+    }
+
+    if (typeof itemsStoreRecord.setItems === 'function') {
+      const selectedSet = new Set(selectedItemIds)
+      const remaining = useItemsStore
+        .getState()
+        .items.filter((item) => !selectedSet.has(item.id))
+      ;(itemsStoreRecord.setItems as (items: typeof remaining) => void)(remaining)
+      selectItems([])
+    }
+  }, [])
+
+  const handleMobileDuplicate = useCallback(() => {
+    const { selectedItemIds } = useSelectionStore.getState()
+    if (selectedItemIds.length === 0) {
+      toast.info('Select a clip to duplicate')
+      return
+    }
+
+    const storeModuleRecord = timelineStoreModule as unknown as Record<string, unknown>
+    const itemsStoreRecord = useItemsStore.getState() as unknown as Record<string, unknown>
+    const duplicateFn =
+      typeof storeModuleRecord.duplicateItems === 'function'
+        ? (storeModuleRecord.duplicateItems as (ids: string[]) => void)
+        : typeof itemsStoreRecord.duplicateItems === 'function'
+          ? (itemsStoreRecord.duplicateItems as (ids: string[]) => void)
+          : null
+
+    if (duplicateFn) {
+      duplicateFn(selectedItemIds)
+      return
+    }
+
+    const { items, tracks } = useItemsStore.getState()
+    const { activeTrackId, selectItems, setActiveTrack } = useSelectionStore.getState()
+    const selectedSet = new Set(selectedItemIds)
+    const selectedItems = items.filter((item) => selectedSet.has(item.id))
+    const newTrack = createOverlayLayerTrack({ tracks, activeTrackId })
+    if (selectedItems.length > 0 && newTrack) {
+      const first = selectedItems[0]
+      if (first) {
+        const cloned = {
+          ...first,
+          id: crypto.randomUUID(),
+          trackId: newTrack.trackId,
+          from: first.from + first.durationInFrames,
+        }
+        addItemOnNewTrack(cloned, newTrack.tracks)
+        setActiveTrack(newTrack.trackId)
+        selectItems([cloned.id])
       }
     }
-  }, [
-    isMobileViewport,
-    isPortraitViewport,
-    leftSidebarOpen,
-    rightSidebarOpen,
-    mobilePortraitTool,
-    mobileLandscapePanel,
-  ])
+  }, [])
+
+  const handleOpenKokoroVoice = useCallback(() => {
+    const ttsStore = useTtsGenerateDialogStore.getState() as unknown as Record<string, unknown>
+    if (typeof ttsStore.open === 'function') {
+      ;(ttsStore.open as () => void)()
+    } else if (typeof ttsStore.openDialog === 'function') {
+      ;(ttsStore.openDialog as () => void)()
+    } else if (typeof ttsStore.setOpen === 'function') {
+      ;(ttsStore.setOpen as (open: boolean) => void)(true)
+    } else {
+      useTtsGenerateDialogStore.setState({ isOpen: true })
+    }
+  }, [])
+
+  const handleMobileAddText = useCallback(() => {
+    const { tracks } = useItemsStore.getState()
+    const { fps } = useTimelineSettingsStore.getState()
+    const { activeTrackId, selectItems, setActiveTrack } = useSelectionStore.getState()
+    const currentProject = useProjectStore.getState().currentProject
+    const newTrack = createOverlayLayerTrack({ tracks, activeTrackId })
+
+    if (!newTrack) {
+      logger.warn('No available track for text item')
+      return
+    }
+
+    const durationInFrames = getDefaultGeneratedLayerDurationInFrames(fps)
+    const canvasWidth = currentProject?.metadata.width ?? DEFAULT_PROJECT_WIDTH
+    const canvasHeight = currentProject?.metadata.height ?? DEFAULT_PROJECT_HEIGHT
+
+    const textItem: TextItem = createTextTemplateItem({
+      placement: {
+        trackId: newTrack.trackId,
+        from: Math.max(0, usePlaybackStore.getState().currentFrame),
+        durationInFrames,
+        canvasWidth,
+        canvasHeight,
+        fps,
+      },
+      text: t('editor.textSection.defaultText'),
+    })
+
+    addItemOnNewTrack(textItem, newTrack.tracks)
+    setActiveTrack(newTrack.trackId)
+    selectItems([textItem.id])
+    openMobilePropertiesDrawer('Text Inspector')
+  }, [openMobilePropertiesDrawer, t])
+
+  const handleOpenTextMotion = useCallback(() => {
+    const editorState = useEditorStore.getState() as unknown as Record<string, unknown>
+    if (typeof editorState.setClipInspectorTab === 'function') {
+      ;(editorState.setClipInspectorTab as (tab: string) => void)('motion')
+    }
+    openMobilePropertiesDrawer('Text Motion')
+  }, [openMobilePropertiesDrawer])
+
+  const handleSetCanvasRatio = useCallback(
+    async (target: '9:16' | '16:9') => {
+      const storeState = useProjectStore.getState()
+      const current = storeState.currentProject
+      const currentWidth = current?.metadata.width ?? project.width
+      const currentHeight = current?.metadata.height ?? project.height
+      const longSide = Math.max(currentWidth, currentHeight)
+      const shortSide = Math.min(currentWidth, currentHeight)
+      const is16by9Like = longSide > 0 && Math.abs(shortSide / longSide - 9 / 16) < 0.02
+
+      const nextWidth =
+        target === '9:16' ? (is16by9Like ? shortSide : 1080) : is16by9Like ? longSide : 1920
+      const nextHeight =
+        target === '9:16' ? (is16by9Like ? longSide : 1920) : is16by9Like ? shortSide : 1080
+
+      if (current) {
+        storeState.setCurrentProject({
+          ...current,
+          metadata: {
+            ...current.metadata,
+            width: nextWidth,
+            height: nextHeight,
+          },
+          updatedAt: Date.now(),
+        })
+      }
+
+      const storeRecord = storeState as unknown as Record<string, unknown>
+      if (typeof storeRecord.updateProject === 'function') {
+        try {
+          await (
+            storeRecord.updateProject as (
+              id: string,
+              data: { width: number; height: number },
+            ) => Promise<void>
+          )(projectId, { width: nextWidth, height: nextHeight })
+        } catch {
+          // Live canvas metadata is already updated
+        }
+      }
+
+      toast.success(`Canvas set to ${target} (${nextWidth}×${nextHeight})`)
+    },
+    [project.height, project.width, projectId],
+  )
+
+  const handleOpenCanvasProperties = useCallback(() => {
+    const selectionState = useSelectionStore.getState() as unknown as Record<string, unknown>
+    if (typeof selectionState.selectItems === 'function') {
+      ;(selectionState.selectItems as (ids: string[]) => void)([])
+    }
+    if (typeof selectionState.selectMarker === 'function') {
+      ;(selectionState.selectMarker as (id: string | null) => void)(null)
+    }
+    if (typeof selectionState.selectTransition === 'function') {
+      ;(selectionState.selectTransition as (id: string | null) => void)(null)
+    }
+    openMobilePropertiesDrawer('Background & Ratio')
+  }, [openMobilePropertiesDrawer])
 
   useEffect(() => {
     hasRefreshedMigrationStateRef.current = false
@@ -840,6 +1094,213 @@ export const LoadedEditor = memo(function LoadedEditor({
     </InteractionLockRegion>
   )
 
+  const renderMobileSubTools = () => {
+    if (!activeMobileSection) return null
+
+    const subTools: ReadonlyArray<{
+      id: string
+      label: string
+      icon: typeof Film
+      onClick: () => void
+    }> = (() => {
+      switch (activeMobileSection) {
+        case 'media':
+          return [
+            {
+              id: 'import-media',
+              label: '+ Import Media',
+              icon: Plus,
+              onClick: () => openMobileMediaDrawer('media', 'Import Media'),
+            },
+            {
+              id: 'media-library',
+              label: 'Media Library',
+              icon: Film,
+              onClick: () => openMobileMediaDrawer('media', 'Media Library'),
+            },
+            {
+              id: 'lottie-stock',
+              label: 'Lottie / Stock',
+              icon: Sticker,
+              onClick: () => openMobileMediaDrawer('lottie', 'Lottie / Stock'),
+            },
+          ]
+        case 'edit':
+          return [
+            { id: 'split', label: 'Split', icon: Scissors, onClick: handleMobileSplit },
+            { id: 'delete', label: 'Delete', icon: Trash2, onClick: handleMobileDelete },
+            { id: 'duplicate', label: 'Duplicate', icon: Copy, onClick: handleMobileDuplicate },
+            {
+              id: 'transform-crop',
+              label: 'Transform & Crop',
+              icon: Crop,
+              onClick: () => openMobilePropertiesDrawer('Transform & Crop'),
+            },
+            {
+              id: 'clip-inspector',
+              label: 'Clip Inspector',
+              icon: SlidersHorizontal,
+              onClick: () => openMobilePropertiesDrawer('Clip Inspector'),
+            },
+          ]
+        case 'audio':
+          return [
+            {
+              id: 'kokoro-voice',
+              label: 'Kokoro Voice',
+              icon: Mic,
+              onClick: handleOpenKokoroVoice,
+            },
+            {
+              id: 'audio-mixer',
+              label: 'Audio Mixer',
+              icon: Volume2,
+              onClick: () => openMobilePropertiesDrawer('Audio Mixer'),
+            },
+            {
+              id: 'volume-fade',
+              label: 'Volume & Fade',
+              icon: SlidersHorizontal,
+              onClick: () => openMobilePropertiesDrawer('Volume & Fade'),
+            },
+          ]
+        case 'text':
+          return [
+            {
+              id: 'add-text',
+              label: '+ Add Text',
+              icon: Plus,
+              onClick: handleMobileAddText,
+            },
+            {
+              id: 'text-style',
+              label: 'Text Style',
+              icon: Type,
+              onClick: () => openMobileMediaDrawer('text', 'Text Style'),
+            },
+            {
+              id: 'text-motion',
+              label: 'Text Motion',
+              icon: Sparkles,
+              onClick: handleOpenTextMotion,
+            },
+          ]
+        case 'captions':
+          return [
+            {
+              id: 'auto-captions',
+              label: 'Auto Captions',
+              icon: Captions,
+              onClick: () => openMobileMediaDrawer('transcript', 'Auto Captions'),
+            },
+            {
+              id: 'caption-style',
+              label: 'Caption Style',
+              icon: Type,
+              onClick: () => openMobilePropertiesDrawer('Caption Style'),
+            },
+            {
+              id: 'subtitle-list',
+              label: 'Subtitle List',
+              icon: SlidersHorizontal,
+              onClick: () => openMobileMediaDrawer('transcript', 'Subtitle List'),
+            },
+          ]
+        case 'effects':
+          return [
+            {
+              id: 'transitions',
+              label: 'Transitions',
+              icon: Blend,
+              onClick: () => openMobileMediaDrawer('transitions', 'Transitions'),
+            },
+            {
+              id: 'color-grading',
+              label: 'Color Grading',
+              icon: Palette,
+              onClick: () => openMobileColorDrawer('Color Grading'),
+            },
+            {
+              id: 'keyframes',
+              label: 'Keyframes',
+              icon: Sparkles,
+              onClick: () => openMobilePropertiesDrawer('Keyframes'),
+            },
+          ]
+        case 'ai':
+          return [
+            {
+              id: 'ai-director',
+              label: 'AI Director',
+              icon: WandSparkles,
+              onClick: () => openMobileMediaDrawer('ai', 'AI Director'),
+            },
+            {
+              id: 'beat-sync',
+              label: 'Beat Sync',
+              icon: Volume2,
+              onClick: () => openMobileMediaDrawer('ai', 'Beat Sync'),
+            },
+            {
+              id: 'auto-zoom-shake',
+              label: 'Auto Zoom/Shake',
+              icon: Sparkles,
+              onClick: () => openMobileMediaDrawer('ai', 'Auto Zoom / Shake'),
+            },
+          ]
+        case 'canvas':
+          return [
+            {
+              id: 'ratio-9-16',
+              label: '9:16 Vertical',
+              icon: Smartphone,
+              onClick: () => void handleSetCanvasRatio('9:16'),
+            },
+            {
+              id: 'ratio-16-9',
+              label: '16:9 Horizontal',
+              icon: Monitor,
+              onClick: () => void handleSetCanvasRatio('16:9'),
+            },
+            {
+              id: 'background-ratio',
+              label: 'Background & Ratio',
+              icon: Square,
+              onClick: handleOpenCanvasProperties,
+            },
+          ]
+      }
+    })()
+
+    return (
+      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden px-3 py-1.5 bg-zinc-900 border-t border-zinc-800/80">
+        <button
+          type="button"
+          onClick={() => setActiveMobileSection(null)}
+          className="sticky left-0 z-10 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-zinc-700 bg-zinc-800 text-zinc-200 hover:bg-zinc-700 active:scale-95 transition-all"
+          aria-label="Collapse sub-tools"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" />
+        </button>
+
+        {subTools.map((tool) => {
+          const Icon = tool.icon
+          return (
+            <button
+              key={tool.id}
+              type="button"
+              onClick={tool.onClick}
+              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-950/80 px-3 text-[11px] font-medium text-zinc-200 hover:border-zinc-700 hover:bg-zinc-800 active:scale-95 transition-all whitespace-nowrap"
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+              <span>{tool.label}</span>
+            </button>
+          )
+        })}
+      </div>
+    )
+  }
+
   return (
     <div
       className="h-screen h-[100dvh] bg-background flex flex-col overflow-hidden"
@@ -865,191 +1326,113 @@ export const LoadedEditor = memo(function LoadedEditor({
 
       {/* Main Layout */}
       {isMobileViewport ? (
-        isPortraitViewport ? (
-          /* Mobile Portrait (9:16 Vertical Phone Screen) */
-          <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative">
-            {/* Video Preview Canvas (~42% height at full width) */}
-            <div className="h-[42%] min-h-[170px] w-full shrink-0 flex flex-col overflow-hidden border-b border-border">
-              <ErrorBoundary level="feature">
-                {isMotionWorkspace ? (
-                  <MotionPreviewArea project={project} />
-                ) : (
-                  <PreviewArea project={project} />
-                )}
-              </ErrorBoundary>
-            </div>
+        /* Mobile Layout (< 1024px) — clean full-width Preview + Timeline + Two-Level CapCut Dock */
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative">
+          {/* Video Preview Canvas (full width, flexible height) */}
+          <div className="flex-1 min-h-0 w-full flex flex-col overflow-hidden border-b border-border">
+            <ErrorBoundary level="feature">
+              {isMotionWorkspace ? (
+                <MotionPreviewArea project={project} />
+              ) : (
+                <PreviewArea project={project} />
+              )}
+            </ErrorBoundary>
+          </div>
 
-            {/* Timeline (~38%+ height, fills space between preview and bottom dock) */}
-            <div className="flex-1 min-h-0 w-full flex flex-col overflow-hidden">
-              {renderMobileTimeline()}
-            </div>
+          {/* Full-width Timeline (AudioMeterPanel hidden on mobile) */}
+          <div
+            className={`${
+              isPortraitViewport ? 'h-[35dvh]' : 'h-[40dvh]'
+            } w-full shrink-0 flex flex-col overflow-hidden`}
+          >
+            {renderMobileTimeline()}
+          </div>
 
-            {/* Fixed CapCut-style Bottom Tool Dock */}
-            <InteractionLockRegion locked={isMaskEditingActive} className="shrink-0">
-              <nav
-                aria-label="Editor tools"
-                className="panel-header border-t border-border px-2 pt-1.5 pb-[max(env(safe-area-inset-bottom),12px)] grid grid-cols-5 gap-1"
-              >
-                {PORTRAIT_DOCK_ITEMS.map((item) => {
-                  const Icon = item.icon
-                  const isActive = mobilePortraitTool === item.id
+          {/* Fixed CapCut-Style Two-Level Horizontally Scrollable Bottom Dock */}
+          <InteractionLockRegion locked={isMaskEditingActive} className="shrink-0">
+            <nav
+              aria-label="Editor tools"
+              className="pb-[max(env(safe-area-inset-bottom),10px)] bg-zinc-950 border-t border-zinc-800"
+            >
+              {/* Level 2 — Horizontally Scrollable Sub-Tools */}
+              {renderMobileSubTools()}
+
+              {/* Level 1 — Horizontally Scrollable Sections */}
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden px-3 py-2">
+                {MOBILE_DOCK_SECTIONS.map((section) => {
+                  const Icon = section.icon
+                  const isActive = activeMobileSection === section.id
                   return (
                     <button
-                      key={item.id}
+                      key={section.id}
                       type="button"
-                      onClick={() => handleSelectPortraitTool(item.id)}
-                      className={`flex flex-col items-center justify-center gap-1 rounded-lg py-1.5 px-1 text-[11px] font-medium transition-colors ${
+                      onClick={() => handleSelectMobileSection(section.id)}
+                      className={`inline-flex shrink-0 flex-col items-center justify-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                         isActive
-                          ? 'bg-primary/15 text-primary'
-                          : 'text-muted-foreground hover:text-foreground hover:bg-secondary/50'
+                          ? 'bg-primary/20 text-primary'
+                          : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
                       }`}
                     >
                       <Icon className="h-4 w-4 shrink-0" />
-                      <span className="truncate max-w-full leading-none">{item.label}</span>
+                      <span className="leading-none">{section.label}</span>
                     </button>
                   )
                 })}
-              </nav>
-            </InteractionLockRegion>
-
-            {/* Slide-up Bottom Drawer (52vh height) leaving video preview visible at top */}
-            {mobilePortraitTool !== null && (
-              <div
-                role="dialog"
-                aria-label={PORTRAIT_DOCK_ITEMS.find((i) => i.id === mobilePortraitTool)?.label}
-                className="absolute inset-x-0 bottom-0 z-30 h-[52vh] flex flex-col border-t border-border bg-background shadow-2xl rounded-t-2xl overflow-hidden animate-in slide-in-from-bottom duration-200 pb-[max(env(safe-area-inset-bottom),12px)]"
-              >
-                <div className="panel-header flex items-center justify-between px-3 py-2 border-b border-border shrink-0">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-foreground">
-                    {PORTRAIT_DOCK_ITEMS.find((i) => i.id === mobilePortraitTool)?.label}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setMobilePortraitTool(null)}
-                    className="inline-flex items-center gap-1 rounded-md border border-border bg-secondary/60 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-secondary"
-                    aria-label="Close panel"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    <span>Close</span>
-                  </button>
-                </div>
-                <div className="flex-1 min-h-0 overflow-hidden">
-                  {mobilePortraitTool === 'properties' ? (
-                    <ErrorBoundary level="feature">
-                      <div className="h-full w-full overflow-hidden [&>div:first-child]:!w-full [&>div:first-child>div:first-child]:!w-full [&>div:first-child>div.cursor-col-resize]:hidden">
-                        <PropertiesSidebar />
-                      </div>
-                    </ErrorBoundary>
-                  ) : (
-                    <ErrorBoundary level="feature">
-                      <div className="h-full w-full overflow-hidden [&>div]:w-full [&>div]:min-w-0 [&>div>div:last-child]:flex-1 [&>div>div:last-child]:min-w-0 [&>div>div:last-child]:!w-auto [&>div>div:last-child>div:first-child]:!w-full [&>div>div:last-child>[data-resize-handle]]:hidden">
-                        <MediaSidebar />
-                      </div>
-                    </ErrorBoundary>
-                  )}
-                </div>
               </div>
-            )}
-          </div>
-        ) : (
-          /* Mobile Landscape (16:9 Horizontal Phone Screen) */
-          <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative">
-            {/* Top Row (~54% height): Preview on left, ONE active panel on right */}
-            <div className="h-[54%] min-h-[150px] flex overflow-hidden">
-              <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-                <ErrorBoundary level="feature">
-                  {isMotionWorkspace ? (
-                    <MotionPreviewArea project={project} />
-                  ) : (
-                    <PreviewArea project={project} />
-                  )}
-                </ErrorBoundary>
-              </div>
+            </nav>
+          </InteractionLockRegion>
 
-              {mobileLandscapePanel !== null ? (
-                <div className="w-[44%] max-w-[380px] min-w-[230px] shrink-0 h-full border-l border-border panel-bg flex flex-col overflow-hidden">
-                  <div className="panel-header flex items-center justify-between gap-1 px-2 py-1 border-b border-border shrink-0">
-                    <div className="flex items-center gap-1 min-w-0">
-                      {(
-                        [
-                          { id: 'media', label: 'Media' },
-                          { id: 'properties', label: 'Properties' },
-                          { id: 'ai', label: 'AI' },
-                        ] as const
-                      ).map((tab) => (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => handleSelectLandscapePanel(tab.id)}
-                          className={`px-2 py-1 rounded text-[11px] font-medium transition-colors ${
-                            mobileLandscapePanel === tab.id
-                              ? 'bg-primary text-primary-foreground'
-                              : 'text-muted-foreground hover:text-foreground hover:bg-secondary/60'
-                          }`}
-                        >
-                          {tab.label}
-                        </button>
-                      ))}
+          {/* Mobile Tool Drawer (Portrait: slide-up 52dvh; Landscape: right sheet) */}
+          {mobileDrawer !== null && (
+            <div
+              role="dialog"
+              aria-label={mobileDrawer.title}
+              className={
+                isPortraitViewport
+                  ? 'fixed inset-x-0 bottom-0 z-40 h-[52dvh] max-h-[54dvh] flex flex-col bg-zinc-950 border-t border-zinc-700 rounded-t-2xl shadow-2xl overflow-hidden pb-[max(env(safe-area-inset-bottom),10px)] animate-in slide-in-from-bottom duration-200'
+                  : 'fixed top-14 right-0 bottom-0 w-[46vw] max-w-[400px] z-40 flex flex-col bg-zinc-950 border-l border-zinc-700 shadow-2xl overflow-hidden pb-[max(env(safe-area-inset-bottom),10px)] animate-in slide-in-from-right duration-200'
+              }
+            >
+              <div className="sticky top-0 z-10 flex items-center justify-between px-3 py-2 border-b border-zinc-800 bg-zinc-950 shrink-0">
+                <span className="text-xs font-semibold uppercase tracking-wide text-zinc-100 truncate">
+                  {mobileDrawer.title}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMobileDrawer(null)}
+                  className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-800 shrink-0"
+                  aria-label="Close panel"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>Close</span>
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                {mobileDrawer.kind === 'properties' ? (
+                  <ErrorBoundary level="feature">
+                    <div className="h-full w-full overflow-hidden [&>div:first-child]:!w-full [&>div:first-child>div:first-child]:!w-full [&>div:first-child>div.cursor-col-resize]:hidden">
+                      <PropertiesSidebar />
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setMobileLandscapePanel(null)}
-                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground hover:bg-secondary/60"
-                      aria-label="Collapse panel"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-
-                  <div className="flex-1 min-h-0 overflow-hidden">
-                    {mobileLandscapePanel === 'properties' ? (
-                      <ErrorBoundary level="feature">
-                        <div className="h-full w-full overflow-hidden [&>div:first-child]:!w-full [&>div:first-child>div:first-child]:!w-full [&>div:first-child>div.cursor-col-resize]:hidden">
-                          <PropertiesSidebar />
-                        </div>
-                      </ErrorBoundary>
-                    ) : (
-                      <ErrorBoundary level="feature">
-                        <div className="h-full w-full overflow-hidden [&>div]:w-full [&>div]:min-w-0 [&>div>div:last-child]:flex-1 [&>div>div:last-child]:min-w-0 [&>div>div:last-child]:!w-auto [&>div>div:last-child>div:first-child]:!w-full [&>div>div:last-child>[data-resize-handle]]:hidden">
-                          <MediaSidebar />
-                        </div>
-                      </ErrorBoundary>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="panel-header border-l border-border flex flex-col items-center justify-start gap-1.5 p-1 shrink-0">
-                  {(
-                    [
-                      { id: 'media', label: 'Media', icon: Film },
-                      { id: 'properties', label: 'Props', icon: SlidersHorizontal },
-                      { id: 'ai', label: 'AI', icon: Sparkles },
-                    ] as const
-                  ).map((tab) => {
-                    const Icon = tab.icon
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => handleSelectLandscapePanel(tab.id)}
-                        className="flex flex-col items-center justify-center gap-0.5 rounded-md px-1.5 py-1.5 text-[10px] font-medium text-muted-foreground hover:text-foreground hover:bg-secondary/60"
-                        aria-label={`Open ${tab.label}`}
-                      >
-                        <Icon className="h-3.5 w-3.5" />
-                        <span>{tab.label}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              )}
+                  </ErrorBoundary>
+                ) : mobileDrawer.kind === 'color' ? (
+                  <ErrorBoundary level="feature">
+                    <div className="h-full min-h-[260px] w-full">
+                      <Suspense fallback={null}>
+                        <LazyColorGradingDock />
+                      </Suspense>
+                    </div>
+                  </ErrorBoundary>
+                ) : (
+                  <ErrorBoundary level="feature">
+                    <div className="h-full w-full overflow-hidden [&>div]:w-full [&>div]:min-w-0 [&>div>div:last-child]:flex-1 [&>div>div:last-child]:min-w-0 [&>div>div:last-child]:!w-auto [&>div>div:last-child>div:first-child]:!w-full [&>div>div:last-child>[data-resize-handle]]:hidden">
+                      <MediaSidebar />
+                    </div>
+                  </ErrorBoundary>
+                )}
+              </div>
             </div>
-
-            {/* Bottom Row (~46% height): Full-width Timeline (AudioMeterPanel hidden on mobile) */}
-            <div className="flex-1 min-h-0 w-full flex flex-col overflow-hidden border-t border-border pb-[max(env(safe-area-inset-bottom),12px)]">
-              {renderMobileTimeline()}
-            </div>
-          </div>
-        )
+          )}
+        </div>
       ) : (
         /* Desktop 3-column Layout (>= 1024px) */
         <div className="flex-1 flex overflow-hidden">
