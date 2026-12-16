@@ -272,5 +272,13 @@ export async function requestHandlePermission(
 }
 
 export function isFileSystemAccessSupported(): boolean {
-  return typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function'
+  if (typeof window === 'undefined') return false
+  const win = window as Window & {
+    Capacitor?: { isNativePlatform?: () => boolean }
+  }
+  if (Boolean(win.Capacitor?.isNativePlatform?.())) return false
+  if (typeof navigator !== 'undefined' && /wv|Android.*Version\/\d+/i.test(navigator.userAgent)) {
+    return false
+  }
+  return typeof window.showDirectoryPicker === 'function'
 }
