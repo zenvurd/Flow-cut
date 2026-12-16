@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import {
@@ -41,6 +41,7 @@ import { LanguageSwitcher } from '@/shared/ui/language-switcher'
 import { useDebugStore } from '@/features/editor/stores/debug-store'
 import { useItemsStore, useTimelineSettingsStore } from '@/features/editor/deps/timeline-store'
 import { useMediaLibraryStore } from '@/features/editor/deps/media-library'
+import { useProjectStore } from '@/features/editor/deps/projects'
 
 const SAVE_ANIMATION_MIN_MS = 1800
 
@@ -98,6 +99,11 @@ export const Toolbar = memo(function Toolbar({
   const maxItemEndFrame = useItemsStore((state) => state.maxItemEndFrame)
   const mediaDependencyIds = useItemsStore((state) => state.mediaDependencyIds)
   const brokenMediaIds = useMediaLibraryStore((state) => state.brokenMediaIds)
+  const liveWidth = useProjectStore((state) => state.currentProject?.metadata.width) ?? project.width
+  const liveHeight =
+    useProjectStore((state) => state.currentProject?.metadata.height) ?? project.height
+  const isPortraitCanvas = liveHeight >= liveWidth
+
   const projectSummary = useMemo(
     () => {
       const projectMediaIds = new Set(mediaDependencyIds)
@@ -136,6 +142,41 @@ export const Toolbar = memo(function Toolbar({
     }
   }
 
+  const handleToggleCanvasOrientation = useCallback(async () => {
+    const storeState = useProjectStore.getState()
+    const current = storeState.currentProject
+    const currentWidth = current?.metadata.width ?? project.width
+    const currentHeight = current?.metadata.height ?? project.height
+    const nextWidth = currentHeight
+    const nextHeight = currentWidth
+
+    if (current) {
+      storeState.setCurrentProject({
+        ...current,
+        metadata: {
+          ...current.metadata,
+          width: nextWidth,
+          height: nextHeight,
+        },
+        updatedAt: Date.now(),
+      })
+    }
+
+    const storeRecord = storeState as unknown as Record<string, unknown>
+    if (typeof storeRecord.updateProject === 'function') {
+      try {
+        await (
+          storeRecord.updateProject as (
+            id: string,
+            data: { width: number; height: number },
+          ) => Promise<void>
+        )(projectId, { width: nextWidth, height: nextHeight })
+      } catch {
+        // Live canvas metadata is already updated
+      }
+    }
+  }, [project.height, project.width, projectId])
+
   const handleSave = async () => {
     const startedAt = performance.now()
     const finishSaveAnimation = () => {
@@ -167,16 +208,17 @@ export const Toolbar = memo(function Toolbar({
 
   return (
     <div
-      className="panel-header flex flex-shrink-0 items-center gap-2.5 border-b border-border px-3"
-      style={{ height: EDITOR_LAYOUT_CSS_VALUES.toolbarHeight }}
+      className="panel-header flex flex-shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-border px-2.5 sm:px-3 pt-[max(env(safe-area-inset-top),28px)] pb-1.5 lg:py-0"
+      style={{ minHeight: EDITOR_LAYOUT_CSS_VALUES.toolbarHeight }}
       role="toolbar"
       aria-label={t('toolbar.ariaLabel')}
     >
-      <div className="flex items-center gap-2.5">
+      {/* Left: Back + Mobile Orientation Toggle (and Desktop Project Specs) */}
+      <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink-0">
         <Button
           variant="ghost"
           size="icon"
-          className="h-8 w-8"
+          className="h-8 w-8 shrink-0"
           onClick={handleBackClick}
           data-tooltip={t('toolbar.backToProjects')}
           data-tooltip-side="right"
@@ -185,6 +227,26 @@ export const Toolbar = memo(function Toolbar({
           <ArrowLeft className="h-4 w-4" />
         </Button>
 
+        <span className="text-xs font-bold tracking-tight text-foreground lg:hidden">
+          Flow Cut
+        </span>
+
+        <button
+          type="button"
+          onClick={() => void handleToggleCanvasOrientation()}
+          className="inline-flex lg:hidden h-7 items-center gap-1.5 rounded-full border border-border bg-secondary/60 px-2.5 text-[11px] font-medium text-foreground hover:bg-secondary active:scale-95 transition-all shrink-0"
+          aria-label={`Switch canvas orientation (currently ${isPortraitCanvas ? '9:16' : '16:9'})`}
+        >
+          <span
+            className={cn(
+              'inline-block rounded-[2px] border border-current',
+              isPortraitCanvas ? 'h-3 w-2' : 'h-2 w-3',
+            )}
+            aria-hidden="true"
+          />
+          <span>{isPortraitCanvas ? '9:16' : '16:9'}</span>
+        </button>
+
         <UnsavedChangesDialog
           open={showUnsavedDialog}
           onOpenChange={setShowUnsavedDialog}
@@ -192,16 +254,16 @@ export const Toolbar = memo(function Toolbar({
           projectName={project?.name}
         />
 
-        <Separator orientation="vertical" className="h-5" />
+        <Separator orientation="vertical" className="hidden lg:block h-5" />
 
-        <div className="flex flex-col -space-y-0.5">
+        <div className="hidden lg:flex flex-col -space-y-0.5">
           <h1 className="text-sm font-medium leading-none">
             {project?.name || t('common.untitledProject')}
           </h1>
           <span className="font-mono text-[11px] text-muted-foreground">
             {t('toolbar.specsDetailed', {
-              width: project?.width,
-              height: project?.height,
+              width: liveWidth,
+              height: liveHeight,
               fps: project?.fps,
               duration: formatProjectDuration(projectSummary.durationSeconds),
               clips: projectSummary.clipCount,
@@ -212,11 +274,14 @@ export const Toolbar = memo(function Toolbar({
         </div>
       </div>
 
-      <div className="flex flex-1 items-center justify-center">
+      {/* Center: Mode switcher (landscape on mobile, always on desktop) */}
+      <div className="hidden landscape:flex lg:flex flex-1 items-center justify-center min-w-0">
         <WorkspaceSwitcher />
       </div>
 
-      <LocalInferenceStatusPill />
+      <div className="hidden lg:flex items-center">
+        <LocalInferenceStatusPill />
+      </div>
 
       <ShortcutsDialog open={showShortcutsDialog} onOpenChange={setShowShortcutsDialog} />
 
@@ -224,100 +289,103 @@ export const Toolbar = memo(function Toolbar({
 
       <WhatsNewDialog open={showWhatsNewDialog} onOpenChange={setShowWhatsNewDialog} />
 
-      <div className="flex items-center gap-1.5">
-        {import.meta.env.DEV && import.meta.env.VITE_SHOW_DEBUG_PANEL !== 'false' && (
-          <DebugPopover projectId={projectId} />
-        )}
-
-        {/* Socials */}
-        <Button variant="outline" size="icon" className="h-7 w-7" asChild>
-          <a
-            href="https://github.com/walterlow/freecut"
-            target="_blank"
-            rel="noopener noreferrer"
-            data-tooltip={t('toolbar.viewOnGitHub')}
-            data-tooltip-side="bottom"
-            aria-label={t('toolbar.viewOnGitHub')}
-          >
-            <Github className="h-4 w-4" />
-          </a>
-        </Button>
-        <Button variant="outline" size="icon" className="h-7 w-7" asChild>
-          <a
-            href={DISCORD_INVITE_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            data-tooltip={t('toolbar.joinDiscord')}
-            data-tooltip-side="bottom"
-            aria-label={t('toolbar.joinDiscord')}
-          >
-            <DiscordIcon className="h-4 w-4" />
-          </a>
-        </Button>
-
-        <Separator orientation="vertical" className="h-5" />
-
-        {/* Utility */}
-        <Button variant="outline" size="icon" className="h-7 w-7" asChild>
-          <a
-            href="/docs"
-            target="_blank"
-            rel="noopener noreferrer"
-            data-tooltip="User Guide"
-            data-tooltip-side="bottom"
-            aria-label="User Guide"
-          >
-            <BookOpen className="h-4 w-4" />
-          </a>
-        </Button>
-        <Button
-          variant="outline"
-          size="icon"
-          className="h-7 w-7 relative"
-          onClick={openWhatsNew}
-          data-tooltip={t('toolbar.whatsNew')}
-          data-tooltip-side="bottom"
-          aria-label={t('toolbar.whatsNewAria')}
-        >
-          <Sparkles className="h-4 w-4" />
-          {hasUnseenWhatsNew && (
-            <span
-              className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-primary"
-              aria-hidden="true"
-            />
+      {/* Right: Desktop utility controls + Save + Export */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        <div className="hidden lg:flex items-center gap-1.5">
+          {import.meta.env.DEV && import.meta.env.VITE_SHOW_DEBUG_PANEL !== 'false' && (
+            <DebugPopover projectId={projectId} />
           )}
-        </Button>
-        <Button
-          variant="outline"
-          size="icon"
-          className="h-7 w-7"
-          onClick={() => setShowSettingsDialog(true)}
-          data-tooltip={t('toolbar.settings')}
-          data-tooltip-side="bottom"
-          aria-label={t('toolbar.settings')}
-        >
-          <Settings className="h-4 w-4" />
-        </Button>
-        <Button
-          variant="outline"
-          size="icon"
-          className="h-7 w-7"
-          onClick={() => setShowShortcutsDialog(true)}
-          data-tooltip={t('toolbar.keyboardShortcuts')}
-          data-tooltip-side="bottom"
-          aria-label={t('toolbar.keyboardShortcutsAria')}
-        >
-          <Keyboard className="h-4 w-4" />
-        </Button>
-        <LanguageSwitcher size="sm" align="end" side="bottom" />
 
-        <Separator orientation="vertical" className="h-5" />
+          {/* Socials */}
+          <Button variant="outline" size="icon" className="h-7 w-7" asChild>
+            <a
+              href="https://github.com/walterlow/freecut"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-tooltip={t('toolbar.viewOnGitHub')}
+              data-tooltip-side="bottom"
+              aria-label={t('toolbar.viewOnGitHub')}
+            >
+              <Github className="h-4 w-4" />
+            </a>
+          </Button>
+          <Button variant="outline" size="icon" className="h-7 w-7" asChild>
+            <a
+              href={DISCORD_INVITE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-tooltip={t('toolbar.joinDiscord')}
+              data-tooltip-side="bottom"
+              aria-label={t('toolbar.joinDiscord')}
+            >
+              <DiscordIcon className="h-4 w-4" />
+            </a>
+          </Button>
 
-        {/* Actions */}
+          <Separator orientation="vertical" className="h-5" />
+
+          {/* Utility */}
+          <Button variant="outline" size="icon" className="h-7 w-7" asChild>
+            <a
+              href="/docs"
+              target="_blank"
+              rel="noopener noreferrer"
+              data-tooltip="User Guide"
+              data-tooltip-side="bottom"
+              aria-label="User Guide"
+            >
+              <BookOpen className="h-4 w-4" />
+            </a>
+          </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            className="h-7 w-7 relative"
+            onClick={openWhatsNew}
+            data-tooltip={t('toolbar.whatsNew')}
+            data-tooltip-side="bottom"
+            aria-label={t('toolbar.whatsNewAria')}
+          >
+            <Sparkles className="h-4 w-4" />
+            {hasUnseenWhatsNew && (
+              <span
+                className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-primary"
+                aria-hidden="true"
+              />
+            )}
+          </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            className="h-7 w-7"
+            onClick={() => setShowSettingsDialog(true)}
+            data-tooltip={t('toolbar.settings')}
+            data-tooltip-side="bottom"
+            aria-label={t('toolbar.settings')}
+          >
+            <Settings className="h-4 w-4" />
+          </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            className="h-7 w-7"
+            onClick={() => setShowShortcutsDialog(true)}
+            data-tooltip={t('toolbar.keyboardShortcuts')}
+            data-tooltip-side="bottom"
+            aria-label={t('toolbar.keyboardShortcutsAria')}
+          >
+            <Keyboard className="h-4 w-4" />
+          </Button>
+          <LanguageSwitcher size="sm" align="end" side="bottom" />
+
+          <Separator orientation="vertical" className="h-5" />
+        </div>
+
+        {/* Save */}
         <Button
           variant="outline"
           size="sm"
-          className="gap-1.5"
+          className="h-8 w-8 p-0 lg:w-auto lg:px-3 gap-1.5 shrink-0"
           onClick={handleSave}
           aria-label={t('toolbar.saveAria')}
         >
@@ -329,14 +397,14 @@ export const Toolbar = memo(function Toolbar({
             )}
             <SaveDirtyIndicator />
           </div>
-          {t('toolbar.save')}
+          <span className="hidden lg:inline">{t('toolbar.save')}</span>
         </Button>
 
         {onOpenRenderQueue && (
           <Button
             variant="outline"
             size="icon"
-            className="h-7 w-7 relative"
+            className="hidden lg:inline-flex h-7 w-7 relative"
             onClick={onOpenRenderQueue}
             data-tooltip={t('toolbar.renderQueue')}
             data-tooltip-side="bottom"
@@ -353,9 +421,12 @@ export const Toolbar = memo(function Toolbar({
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="sm" className="gap-1.5 glow-primary-sm">
+            <Button
+              size="sm"
+              className="h-8 gap-1.5 bg-orange-500 hover:bg-orange-600 text-white border-orange-500 shadow-sm shrink-0"
+            >
               <Download className="h-4 w-4" />
-              {t('toolbar.export')}
+              <span>{t('toolbar.export')}</span>
               <ChevronDown className="h-3 w-3" />
             </Button>
           </DropdownMenuTrigger>
