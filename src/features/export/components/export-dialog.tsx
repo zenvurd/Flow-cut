@@ -1,5 +1,7 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
+import { useState, useEffect, useMemo, useRef, useCallback, type ChangeEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Download, Smartphone, Upload } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { toast } from 'sonner'
 import type {
@@ -9,6 +11,7 @@ import type {
   CompositionInputProps,
   SubtitleExportMode,
 } from '@/types/export'
+import type { TimelineItem, TimelineTrack } from '@/types/timeline'
 import { useClientRender } from '../hooks/use-client-render'
 import { useExportDialogView } from '../hooks/use-export-dialog-view'
 import {
@@ -24,6 +27,14 @@ import {
   listExportableSequences,
   type ExportableSequence,
 } from '@/features/export/deps/timeline-compositions'
+import {
+  addItems,
+  addKeyframes,
+  addTransition,
+  setTracks,
+  useItemsStore,
+  useTimelineSettingsStore,
+} from '@/features/editor/deps/timeline-store'
 import { framesToSeconds } from '@/shared/utils/time-utils'
 import type { ExportPreflightResult } from '../utils/export-preflight'
 import { assessExportPreflight } from '../utils/export-preflight'
@@ -75,8 +86,108 @@ export interface ExportDialogProps {
   onOpenRenderQueue?: () => void
 }
 
+interface TimelineProjectBackup {
+  version: 1
+  exportedAt: string
+  sequenceId: string | null
+  sequenceName: string
+  width: number
+  height: number
+  fps: number
+  inPoint: number | null
+  outPoint: number | null
+  tracks: TimelineTrack[]
+  items: TimelineItem[]
+  transitions: unknown[]
+  keyframes: unknown[]
+  markers: unknown[]
+}
+
 function getDefaultCodecForFormat(format: 'mp4' | 'webm'): ExportSettings['codec'] {
   return getDefaultVideoCodec(format)
+}
+
+function getMobileSafe720pResolution(
+  projectWidth: number,
+  projectHeight: number,
+): { width: number; height: number } {
+  const shortSide = Math.min(projectWidth, projectHeight)
+  if (shortSide <= 720) {
+    return { width: projectWidth, height: projectHeight }
+  }
+  return scaledResolution(projectWidth, projectHeight, 720 / shortSide)
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isValidTrack(value: unknown): value is TimelineTrack {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    value.id.length > 0 &&
+    typeof value.name === 'string'
+  )
+}
+
+function isValidTimelineItem(value: unknown): value is TimelineItem {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    value.id.length > 0 &&
+    typeof value.trackId === 'string' &&
+    typeof value.type === 'string' &&
+    typeof value.from === 'number' &&
+    Number.isFinite(value.from) &&
+    typeof value.durationInFrames === 'number' &&
+    Number.isFinite(value.durationInFrames)
+  )
+}
+
+function flattenBackupKeyframes(rawKeyframes: unknown[]): Parameters<typeof addKeyframes>[0] {
+  const flat: Parameters<typeof addKeyframes>[0] = []
+  for (const entry of rawKeyframes) {
+    if (!isRecord(entry) || typeof entry.itemId !== 'string') continue
+    if (
+      typeof entry.property === 'string' &&
+      typeof entry.frame === 'number' &&
+      typeof entry.value === 'number'
+    ) {
+      flat.push(entry as unknown as Parameters<typeof addKeyframes>[0][number])
+      continue
+    }
+    if (Array.isArray(entry.animations)) {
+      for (const animation of entry.animations) {
+        if (
+          !isRecord(animation) ||
+          typeof animation.property !== 'string' ||
+          !Array.isArray(animation.keyframes)
+        ) {
+          continue
+        }
+        for (const keyframe of animation.keyframes) {
+          if (
+            !isRecord(keyframe) ||
+            typeof keyframe.frame !== 'number' ||
+            typeof keyframe.value !== 'number'
+          ) {
+            continue
+          }
+          flat.push({
+            itemId: entry.itemId,
+            property: animation.property as Parameters<typeof addKeyframes>[0][number]['property'],
+            frame: keyframe.frame,
+            value: keyframe.value,
+            easing: (typeof keyframe.easing === 'string'
+              ? keyframe.easing
+              : 'linear') as Parameters<typeof addKeyframes>[0][number]['easing'],
+          })
+        }
+      }
+    }
+  }
+  return flat
 }
 
 export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogProps) {
@@ -117,13 +228,18 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
   const brokenMediaIds = useBrokenMediaIds()
   const enqueueJobs = useRenderQueueStore((s) => s.enqueueJobs)
 
-  const [settings, setSettings] = useState<ExportSettings>({
+  const mobile720pResolution = useMemo(
+    () => getMobileSafe720pResolution(projectWidth, projectHeight),
+    [projectWidth, projectHeight],
+  )
+  const [mobileSafe30fps, setMobileSafe30fps] = useState(true)
+  const [settings, setSettings] = useState<ExportSettings>(() => ({
     codec: getDefaultCodecForFormat('mp4'),
     quality: 'medium',
-    resolution: { width: projectWidth, height: projectHeight },
+    resolution: getMobileSafe720pResolution(projectWidth, projectHeight),
     rateControl: 'auto',
     smartCopy: true,
-  })
+  }))
 
   const [exportMode, setExportMode] = useState<ExportMode>('video')
   const [videoContainer, setVideoContainer] = useState<ClientVideoContainer>('mp4')
@@ -131,6 +247,9 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
   const [subtitleMode, setSubtitleMode] = useState<SubtitleExportMode>('burn')
   const [renderWholeProject, setRenderWholeProject] = useState(false)
   const wasOpenRef = useRef(false)
+  const backupInputRef = useRef<HTMLInputElement>(null)
+
+  const exportFps = useMemo(() => (mobileSafe30fps ? Math.min(fps, 30) : fps), [fps, mobileSafe30fps])
 
   const dominantVideoMediaId = useMemo(() => findDominantVideoMediaId(items), [items])
   const sourceMedia = useMediaMetadataById(dominantVideoMediaId)
@@ -178,13 +297,13 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
         quality: settings.quality,
         width: settings.resolution.width,
         height: settings.resolution.height,
-        fps,
+        fps: exportFps,
         rateControl: settings.rateControl,
         customBitrate: settings.videoBitrate,
         sourceVideo,
       }),
     [
-      fps,
+      exportFps,
       settings.codec,
       settings.quality,
       settings.rateControl,
@@ -196,10 +315,10 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
   )
 
   const previewClientSettings = useMemo(() => {
-    const mapped = mapToClientSettings({ ...settings, sourceVideo }, fps)
+    const mapped = mapToClientSettings({ ...settings, sourceVideo }, exportFps)
     mapped.container = videoContainer
     return mapped
-  }, [fps, settings, sourceVideo, videoContainer])
+  }, [exportFps, settings, sourceVideo, videoContainer])
 
   const smartCopyAssessment = useMemo(
     () =>
@@ -268,6 +387,11 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
 
   const applyPreset = (preset: ExportPreset) => {
     setVideoContainer(preset.container)
+    const nextResolution = scaledResolution(projectWidth, projectHeight, preset.scale)
+    setMobileSafe30fps(
+      nextResolution.width === mobile720pResolution.width &&
+        nextResolution.height === mobile720pResolution.height,
+    )
     setSettings((prev) => ({
       ...prev,
       codec: preset.codec,
@@ -275,17 +399,178 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
       rateControl: 'auto',
       videoBitrate: undefined,
       smartCopy: true,
-      resolution: scaledResolution(projectWidth, projectHeight, preset.scale),
+      resolution: nextResolution,
     }))
   }
 
-  // Sync resolution when project dimensions change
-  useEffect(() => {
+  const applyMobileSafe720pPreset = () => {
+    setExportMode('video')
+    setVideoContainer('mp4')
+    setMobileSafe30fps(true)
+    setSettings((prev) => ({
+      ...prev,
+      codec: getDefaultCodecForFormat('mp4'),
+      quality: 'medium',
+      rateControl: 'auto',
+      videoBitrate: undefined,
+      resolution: mobile720pResolution,
+    }))
+  }
+
+  const applyFullHd1080pPreset = () => {
+    setExportMode('video')
+    setMobileSafe30fps(false)
     setSettings((prev) => ({
       ...prev,
       resolution: { width: projectWidth, height: projectHeight },
     }))
+  }
+
+  const isMobileSafe720pActive =
+    mobileSafe30fps &&
+    settings.resolution.width === mobile720pResolution.width &&
+    settings.resolution.height === mobile720pResolution.height
+
+  const isNative1080pActive =
+    settings.resolution.width === projectWidth &&
+    settings.resolution.height === projectHeight &&
+    !isMobileSafe720pActive
+
+  // Sync resolution to mobile-safe 720p when project dimensions change
+  useEffect(() => {
+    setSettings((prev) => ({
+      ...prev,
+      resolution: getMobileSafe720pResolution(projectWidth, projectHeight),
+    }))
   }, [projectWidth, projectHeight])
+
+  const handleSaveProjectBackup = () => {
+    try {
+      const seq = getExportableSequence(selectedSequenceId)
+      const selectedOption = sequenceOptions.find((opt) => opt.id === selectedSequenceId)
+      const sequenceName = selectedOption?.name ?? 'Main Timeline'
+      const backup: TimelineProjectBackup = {
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        sequenceId: selectedSequenceId,
+        sequenceName,
+        width: seq.width,
+        height: seq.height,
+        fps: seq.fps,
+        inPoint: seq.inPoint,
+        outPoint: seq.outPoint,
+        tracks: seq.tracks,
+        items: seq.items,
+        transitions: seq.transitions,
+        keyframes: seq.keyframes,
+        markers: seq.markers,
+      }
+      const json = JSON.stringify(backup, null, 2)
+      const blob = new Blob([json], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const safeName = sequenceName
+        .toLowerCase()
+        .replace(/[^a-z0-9-_]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+      const dateStamp = new Date().toISOString().slice(0, 10)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${safeName || 'flow-cut-project'}-${dateStamp}.json`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      URL.revokeObjectURL(url)
+      toast.success('Project backup (.json) saved.')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not save project backup.')
+    }
+  }
+
+  const handleLoadProjectBackup = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    try {
+      const raw = await file.text()
+      const parsed: unknown = JSON.parse(raw)
+      if (!isRecord(parsed) || !Array.isArray(parsed.tracks) || !Array.isArray(parsed.items)) {
+        throw new Error('Invalid project backup JSON: missing tracks or items.')
+      }
+
+      const validTracks = parsed.tracks.filter(isValidTrack)
+      const validItems = parsed.items.filter(isValidTimelineItem)
+      if (validTracks.length !== parsed.tracks.length || validItems.length !== parsed.items.length) {
+        throw new Error('Project backup contains malformed track or clip entries.')
+      }
+
+      if (typeof parsed.fps === 'number' && Number.isFinite(parsed.fps) && parsed.fps > 0) {
+        const settingsStore = useTimelineSettingsStore.getState() as unknown as Record<
+          string,
+          unknown
+        >
+        if (typeof settingsStore.setFps === 'function') {
+          ;(settingsStore.setFps as (value: number) => void)(parsed.fps)
+        } else {
+          useTimelineSettingsStore.setState({ fps: parsed.fps })
+        }
+      }
+
+      setTracks(validTracks)
+
+      const itemsStore = useItemsStore.getState() as unknown as Record<string, unknown>
+      if (typeof itemsStore.setItems === 'function') {
+        ;(itemsStore.setItems as (nextItems: TimelineItem[]) => void)(validItems)
+      } else if (typeof itemsStore.removeItems === 'function') {
+        const existingIds = useItemsStore.getState().items.map((item) => item.id)
+        if (existingIds.length > 0) {
+          ;(itemsStore.removeItems as (ids: string[]) => void)(existingIds)
+        }
+        if (validItems.length > 0) {
+          addItems(validItems)
+        }
+      } else {
+        useItemsStore.setState({ items: validItems })
+      }
+
+      if (Array.isArray(parsed.keyframes) && parsed.keyframes.length > 0) {
+        const flatKeyframes = flattenBackupKeyframes(parsed.keyframes)
+        if (flatKeyframes.length > 0) {
+          addKeyframes(flatKeyframes)
+        }
+      }
+
+      if (Array.isArray(parsed.transitions)) {
+        for (const transition of parsed.transitions) {
+          if (
+            isRecord(transition) &&
+            typeof transition.leftClipId === 'string' &&
+            typeof transition.rightClipId === 'string' &&
+            typeof transition.type === 'string' &&
+            typeof transition.durationInFrames === 'number'
+          ) {
+            try {
+              addTransition(
+                transition.leftClipId,
+                transition.rightClipId,
+                transition.type as Parameters<typeof addTransition>[2],
+                transition.durationInFrames,
+              )
+            } catch {
+              // Skip invalid or overlapping transition entries gracefully.
+            }
+          }
+        }
+      }
+
+      setExportable(getExportableSequence(selectedSequenceId))
+      toast.success(
+        `Restored project backup (${validItems.length} clip${validItems.length === 1 ? '' : 's'}).`,
+      )
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not restore project backup.')
+    } finally {
+      event.target.value = ''
+    }
+  }
 
   // Render hook
   const clientRender = useClientRender()
@@ -351,10 +636,10 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
   const enqueueAndReveal = async (
     build: (settings: ExtendedExportSettings) => Promise<RenderJob[]>,
   ) => {
-    const settings = buildExtendedSettings()
+    const extendedSettings = buildExtendedSettings()
     revealQueue()
     try {
-      const jobs = await build(settings)
+      const jobs = await build(extendedSettings)
       if (jobs.length === 0) return
       enqueueJobs(jobs)
       toast.success(t('export.renderQueue.addedToast', { count: jobs.length }))
@@ -370,8 +655,12 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
 
   const handleAddCurrentRange = () => {
     const seq = captureSelection()
-    void enqueueAndReveal(async (settings) => [
-      await buildRenderJob({ settings, ...getQueueRange(seq, renderWholeProject), sequence: seq }),
+    void enqueueAndReveal(async (extendedSettings) => [
+      await buildRenderJob({
+        settings: extendedSettings,
+        ...getQueueRange(seq, renderWholeProject),
+        sequence: seq,
+      }),
     ])
   }
 
@@ -383,9 +672,9 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
       toast.info(t('export.renderQueue.noMarkers'))
       return
     }
-    void enqueueAndReveal((settings) =>
+    void enqueueAndReveal((extendedSettings) =>
       buildSegmentJobs(
-        settings,
+        extendedSettings,
         ranges,
         (i) => t('export.renderQueue.partLabel', { n: i + 1 }),
         seq,
@@ -401,9 +690,9 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
       toast.info(t('export.renderQueue.nothingToRender'))
       return
     }
-    void enqueueAndReveal((settings) =>
+    void enqueueAndReveal((extendedSettings) =>
       buildSegmentJobs(
-        settings,
+        extendedSettings,
         ranges,
         (i) => t('export.renderQueue.partLabel', { n: i + 1 }),
         seq,
@@ -411,7 +700,7 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
     )
   }
 
-  // Reset when dialog closes
+  // Reset to mobile-safe 720p 30fps default when dialog opens/closes
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       resetView()
@@ -420,10 +709,11 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
       setAudioContainer('mp3')
       setSubtitleMode('burn')
       setRenderWholeProject(false)
+      setMobileSafe30fps(true)
       setSettings({
         codec: getDefaultCodecForFormat('mp4'),
         quality: 'medium',
-        resolution: { width: projectWidth, height: projectHeight },
+        resolution: getMobileSafe720pResolution(projectWidth, projectHeight),
         rateControl: 'auto',
         smartCopy: true,
       })
@@ -588,83 +878,138 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
 
         {/* Settings View */}
         {view === 'settings' && (
-          <ExportSettingsView
-            sequencePicker={{
-              options: sequenceOptions,
-              selectedId: selectedSequenceId,
-              onSelect: handleSelectSequence,
-            }}
-            modeToggle={{ mode: exportMode, onChange: setExportMode }}
-            rangeSummary={{
-              range: exportRange,
-              fps,
-              hasInOutPoints,
-              renderWholeProject,
-              onRenderWholeProjectChange: setRenderWholeProject,
-            }}
-            preflight={preflight}
-            video={{
-              presets: {
-                presets: EXPORT_PRESETS,
-                activePresetId,
-                onApplyPreset: applyPreset,
-              },
-              alerts: {
-                isCheckingSupport: isCheckingVideoSupport,
-                supportError: videoSupportError,
-                hasSupportedPath: hasSupportedVideoPath,
-                width: settings.resolution.width,
-                height: settings.resolution.height,
-              },
-              format: {
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={isMobileSafe720pActive ? 'default' : 'outline'}
+                  className="h-8 gap-1.5 text-xs"
+                  onClick={applyMobileSafe720pPreset}
+                >
+                  <Smartphone className="h-3.5 w-3.5" />
+                  <span>720p 30fps (Mobile Safe)</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={isNative1080pActive ? 'default' : 'outline'}
+                  className="h-8 text-xs"
+                  onClick={applyFullHd1080pPreset}
+                >
+                  <span>1080p ({projectWidth}×{projectHeight})</span>
+                </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 gap-1.5 text-xs"
+                  onClick={handleSaveProjectBackup}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Save Project Backup (.json)</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-8 gap-1.5 text-xs"
+                  onClick={() => backupInputRef.current?.click()}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Load Project Backup (.json)</span>
+                </Button>
+                <input
+                  ref={backupInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={(event) => void handleLoadProjectBackup(event)}
+                />
+              </div>
+            </div>
+
+            <ExportSettingsView
+              sequencePicker={{
+                options: sequenceOptions,
+                selectedId: selectedSequenceId,
+                onSelect: handleSelectSequence,
+              }}
+              modeToggle={{ mode: exportMode, onChange: setExportMode }}
+              rangeSummary={{
+                range: exportRange,
+                fps,
+                hasInOutPoints,
+                renderWholeProject,
+                onRenderWholeProjectChange: setRenderWholeProject,
+              }}
+              preflight={preflight}
+              video={{
+                presets: {
+                  presets: EXPORT_PRESETS,
+                  activePresetId,
+                  onApplyPreset: applyPreset,
+                },
+                alerts: {
+                  isCheckingSupport: isCheckingVideoSupport,
+                  supportError: videoSupportError,
+                  hasSupportedPath: hasSupportedVideoPath,
+                  width: settings.resolution.width,
+                  height: settings.resolution.height,
+                },
+                format: {
+                  settings,
+                  setSettings,
+                  container: videoContainer,
+                  setContainer: setVideoContainer,
+                  containerOptions: videoContainerOptions,
+                  codecOptions,
+                  resolutionOptions,
+                  projectWidth,
+                  projectHeight,
+                },
+                rateControl: {
+                  settings,
+                  setSettings,
+                  resolvedVideoBitrate,
+                  sourceVideo,
+                },
+                smartCopy: {
+                  settings,
+                  setSettings,
+                  assessment: smartCopyAssessment,
+                  willRun: smartCopyWillRun,
+                  resolvedVideoBitrate,
+                  estimatedFileSizeBytes,
+                  sourceVideo,
+                },
+                subtitles: {
+                  mode: effectiveSubtitleMode,
+                  onModeChange: setSubtitleMode,
+                  modeOptions: subtitleModeOptions,
+                  hasTranscriptSubtitles,
+                },
+              }}
+              audio={{
                 settings,
                 setSettings,
-                container: videoContainer,
-                setContainer: setVideoContainer,
-                containerOptions: videoContainerOptions,
-                codecOptions,
-                resolutionOptions,
-                projectWidth,
-                projectHeight,
-              },
-              rateControl: {
-                settings,
-                setSettings,
-                resolvedVideoBitrate,
-                sourceVideo,
-              },
-              smartCopy: {
-                settings,
-                setSettings,
-                assessment: smartCopyAssessment,
-                willRun: smartCopyWillRun,
-                resolvedVideoBitrate,
-                estimatedFileSizeBytes,
-                sourceVideo,
-              },
-              subtitles: {
-                mode: effectiveSubtitleMode,
-                onModeChange: setSubtitleMode,
-                modeOptions: subtitleModeOptions,
-                hasTranscriptSubtitles,
-              },
-            }}
-            audio={{
-              settings,
-              setSettings,
-              container: audioContainer,
-              setContainer: setAudioContainer,
-            }}
-            footer={{
-              mode: exportMode,
-              actionsDisabled: exportActionsDisabled,
-              onClose: handleClose,
-              onExport: handleStartExport,
-              onAddCurrentRange: handleAddCurrentRange,
-              onAddMarkerSegments: handleAddMarkerSegments,
-              onSplitChunks: handleSplitChunks,
-            }}
-          />
+                container: audioContainer,
+                setContainer: setAudioContainer,
+              }}
+              footer={{
+                mode: exportMode,
+                actionsDisabled: exportActionsDisabled,
+                onClose: handleClose,
+                onExport: handleStartExport,
+                onAddCurrentRange: handleAddCurrentRange,
+                onAddMarkerSegments: handleAddMarkerSegments,
+                onSplitChunks: handleSplitChunks,
+              }}
+            />
+          </div>
         )}
 
         {/* Progress View */}
@@ -705,4 +1050,4 @@ export function ExportDialog({ open, onClose, onOpenRenderQueue }: ExportDialogP
       </DialogContent>
     </Dialog>
   )
-}
+        }
